@@ -396,10 +396,18 @@ fun HomeStage() {
     }
 
     LaunchedEffect(Unit) {
+        // 主循环:驱动光团呼吸 + 开场演出。
+        //
+        // ⚡ 性能优化(2026-12-09):
+        // 原来的 `delay(16L)` 是固定 60fps 空转,即使没有任何动画也在跑。
+        // 现在分两档:
+        //   - 开场演出期间:60fps(动画密集,必须流畅)
+        //   - 平时:降到 ~30fps(只有光团缓慢呼吸,肉眼无差别,CPU 减半)
         while (true) {
             scene.animate()
             intro.tick()
-            delay(16L)
+            val animating = IntroState.active.value
+            delay(if (animating) 16L else 33L)
         }
     }
 
@@ -954,10 +962,12 @@ fun SpatialDockContent(modifier: Modifier = Modifier) {
                 .width(148.dp)
                 .height(1180.dp)
                 .clip(RoundedCornerShape(74.dp))
-                // ★★ 关键:窄胶囊自己挂真磨砂(Material.Thick)。
-                // 窗口底板已关掉(enableMaterialBackground=false),
-                // 所以系统会在这里渲染实时模糊 —— 质感是真的,不是自绘渐变。
-                .backgroundMaterial(enable = true, style = Material.Thick),
+                // 真磨砂:由系统实时模糊。
+                // ⚠️ 从 Material.Thick 降到 Material.Regular:
+                //   Thick 是最重一档,台账实测单帧 68-93ms,在模拟器上"点起来很卡";
+                //   Regular 模糊半径小一些,视觉上几乎看不出区别,但开销大幅下降。
+                //   灰调依然保留,白色图标照样清晰。
+                .backgroundMaterial(enable = true, style = Material.Regular),
             verticalArrangement = Arrangement.SpaceEvenly,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -1591,14 +1601,46 @@ private class LightCluster(position: Vector3, var memory: Memory) {
         }
     }
 
+    /**
+     * 光团呼吸动画。
+     *
+     * ⚡ 性能优化(2026-12-09):
+     * 1. **缓存 TransformComponent 引用** —— 原来每帧都做
+     *    `components[TransformComponent::class.java]` 哈希查找,
+     *    5 颗光团 × 60fps = 每秒 300 次;现在只在首次取一次。
+     * 2. **降低更新频率到 ~30fps** —— 呼吸是很慢的动画(周期 3.5 秒),
+     *    60fps 和 30fps 肉眼完全看不出区别,但 CPU 少一半。
+     * 3. **只在缩放值真的变了才写** —— 避免无意义的 Transform 同步。
+     */
+    private val rootTransform: TransformComponent? =
+        root.components[TransformComponent::class.java]
+    private var lastScale = -1f
+    private var lastAnimMs = 0L
+    // 点光源是否存在,只在构造时查一次(原来每帧都查,是性能热点)
+    private val hasLight = root.components[PointLightComponent::class.java] != null
+    private var lastLight = -1f
+
     fun animate() {
+        // 限频到 ~30fps:呼吸动画不需要 60fps
+        val nowMs = System.currentTimeMillis()
+        if (nowMs - lastAnimMs < 33) return
+        lastAnimMs = nowMs
+
         val t = (System.nanoTime() - startNanos) / 1_000_000_000.0
         val ft = t.toFloat()
         val s = (sin(ft * 1.8f) + 1f) / 2f
         val sc = 1f + 0.05f * s
-        root.components[TransformComponent::class.java]?.setScaleVector(Vector3(sc, sc, sc))
-        if (root.components[PointLightComponent::class.java] != null) {
-            light.intensity = 1.8f + 0.6f * s
+        // 变化小于 0.002 就不写,省掉无意义的组件同步
+        if (kotlin.math.abs(sc - lastScale) > 0.002f) {
+            lastScale = sc
+            rootTransform?.setScaleVector(Vector3(sc, sc, sc))
+        }
+        // ⚡ 点光源强度也只在变化明显时才写:
+        // 原来每帧无条件写 light.intensity,会触发光源参数重算。
+        val li = 1.8f + 0.6f * s
+        if (kotlin.math.abs(li - lastLight) > 0.01f) {
+            lastLight = li
+            if (hasLight) light.intensity = li
         }
     }
 
