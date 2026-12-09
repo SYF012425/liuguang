@@ -344,6 +344,23 @@ object MenuState {
     val renameRequested = mutableStateOf(false)
 }
 
+/**
+ * 「我的」页里的光团管理动作(由 HomeStage 注入)。
+ *
+ * 为什么要单独一套而不是直接复用 MenuState:
+ *   MenuState 那套是**长按光团菜单**用的,依赖"先长按选中再操作"的流程,
+ *   而「我的」页是直接从列表里点某一项 —— 用户没长按过任何光团。
+ *   所以这里直接带 id 调用,不复用选中状态,避免互相干扰。
+ */
+object ProfileControl {
+    /** 切换某个光团的公开/私密 */
+    var togglePublic: ((String) -> Unit)? = null
+    /** 打开某个光团的编辑窗口 */
+    var edit: ((String) -> Unit)? = null
+    /** 删除某个光团 */
+    var delete: ((String) -> Unit)? = null
+}
+
 // 音频播放状态(每个带音频的光团独立一个 controller;音量全局)
 object AudioState {
     val controllers = mutableStateMapOf<String, AudioPlayerController>()
@@ -558,6 +575,25 @@ fun HomeStage() {
             image = null, audio = null, model = null, video = null,
         )
         android.util.Log.i("liuguang", "broadcast created memory: 测试光团$suffix")
+    }
+
+    // ---- 「我的」页里的光团管理动作 ----
+    // 这三个都不依赖"长按选中",直接带 id 调,因为用户是从列表里点的。
+    ProfileControl.togglePublic = { id -> scene.toggleMemoryPublic(id) }
+
+    ProfileControl.edit = { id ->
+        // 复用菜单的编辑流程:设好 targetId 再触发 editRequested,
+        // 由 LaunchedEffect 统一处理"预填 + 打开 create_window"
+        MenuState.targetId.value = id
+        MenuState.editRequested.value = true
+    }
+
+    ProfileControl.delete = { id ->
+        val index = MemoryListState.memories.indexOfFirst { it.id == id }
+        scene.deleteMemory(id)
+        // 如果这个光团的文字窗口正开着,一并关掉
+        if (index >= 0) navigator.closeWindowContainer("memory_window_$index")
+        android.util.Log.i("liuguang", "profile delete: $id")
     }
 
     DisposableEffect(Unit) {
@@ -2519,6 +2555,26 @@ internal class LightClusterScene {
         videoPrepared.remove(id)
         AudioState.controllers.remove(id)?.let { runCatching { it.close() } }
         AudioState.playingIds.value = AudioState.playingIds.value - id
+    }
+
+    /**
+     * 只切换某个光团的公开/私密状态(「我的」页里的快捷开关)。
+     *
+     * 比 updateMemory 轻量得多:不动素材、不重建挂载,只改一个布尔值,
+     * 所以可以做成列表里"点一下就切"的交互。
+     */
+    fun toggleMemoryPublic(id: String) {
+        val idx = MemoryListState.memories.indexOfFirst { it.id == id }
+        if (idx < 0) return
+        val old = MemoryListState.memories[idx]
+        val updated = old.copy(isPublic = !old.isPublic)
+        MemoryListState.memories[idx] = updated
+        clusters.firstOrNull { it.memory.id == id }?.memory = updated
+        persistToStorage()
+        android.util.Log.i(
+            "liuguang",
+            "toggle public: $id -> ${updated.isPublic}",
+        )
     }
 
     /**

@@ -3,6 +3,8 @@ package com.liuguang.space.content
 import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -1114,10 +1116,13 @@ fun SettingsWindowContent() {
 fun ProfileWindowContent() {
     val nav = LocalSpatialNavigator.current
     val me = AuthState.currentUser.value
+    val scroll = rememberScrollState()
 
     Column(
         modifier = Modifier
             .fillMaxSize()
+            // 光团可能很多,必须可滚动,否则下面的内容会被裁掉且点不到
+            .verticalScroll(scroll)
             .padding(horizontal = 34.dp, vertical = 26.dp),
         verticalArrangement = Arrangement.Top,
     ) {
@@ -1167,7 +1172,7 @@ fun ProfileWindowContent() {
         Spacer(modifier = Modifier.height(26.dp))
 
         // ---- 我的光团 ----
-        // 用 MemoryListState 里的真实数据,显示数量和最近几条的时间和名字
+        // 用 MemoryListState 里的真实数据,显示数量和每一条的状态/时间,可直接管理
         val mine = MemoryListState.memories.filter { it.source == SOURCE_MINE }
         ProfileSection(
             title = "我的光团",
@@ -1177,29 +1182,19 @@ fun ProfileWindowContent() {
             if (mine.isEmpty()) {
                 Text(
                     text = "长按空间空白处 → 新建,就能留下第一团光",
-                    fontSize = 14.sp,
+                    fontSize = 15.sp,
                     color = profileInkDim,
                 )
             } else {
-                // 只列最近 5 条,避免窗口太长
-                mine.takeLast(5).reversed().forEach { m ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = m.name.ifEmpty { m.title.ifEmpty { "未命名光团" } },
-                            fontSize = 16.sp,
-                            color = profileInk,
-                        )
-                        Text(
-                            text = m.displayTime(),
-                            fontSize = 13.sp,
-                            color = profileInkDim,
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
+                // 列出全部(可滚动),每条带:名字 / 时间 / 状态 / 三个操作按钮
+                mine.reversed().forEach { m ->
+                    MemoryManageRow(
+                        memory = m,
+                        onTogglePublic = { ProfileControl.togglePublic?.invoke(m.id) },
+                        onEdit = { ProfileControl.edit?.invoke(m.id) },
+                        onDelete = { ProfileControl.delete?.invoke(m.id) },
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
                 }
             }
         }
@@ -1217,10 +1212,121 @@ fun ProfileWindowContent() {
         ) {
             Text(
                 text = "待开发 · 需要服务器与空间锚点共享",
-                fontSize = 14.sp,
+                fontSize = 15.sp,
                 color = profileInkDim,
             )
         }
+    }
+}
+
+/**
+ * 「我的」页里的一条光团 + 管理按钮。
+ *
+ * 布局(两行):
+ *   第一行:名字 ............ 时间
+ *   第二行:状态标签 ···· [公开/私密] [修改] [删除]
+ *
+ * 为什么把操作放在每条上而不是长按菜单里:
+ *   用户要的是"初步的光团管理"—— 在列表里一眼看到全部、直接改,
+ *   不用先回空间里找到那个光团再长按。
+ */
+@Composable
+private fun MemoryManageRow(
+    memory: Memory,
+    onTogglePublic: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            // 浅磨砂底上用极淡的黑,形成"每条一个卡片"的层次
+            .background(Color(0x0A000000))
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+    ) {
+        // 第一行:名字 + 时间
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = memory.name.ifEmpty { memory.title.ifEmpty { "未命名光团" } },
+                fontSize = 18.sp,
+                color = profileInk,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Text(
+                text = memory.displayTime(),
+                fontSize = 13.sp,
+                color = profileInkDim,
+            )
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // 第二行:状态 + 操作
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // 状态标签(公开 = 琥珀色,私密 = 灰)
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(
+                        if (memory.isPublic) Color(0x1FAF7A22)
+                        else Color(0x0F000000)
+                    )
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+            ) {
+                Text(
+                    text = if (memory.isPublic) "公开" else "仅自己",
+                    fontSize = 13.sp,
+                    color = if (memory.isPublic) Color(0xFF8A5A12) else profileInkDim,
+                )
+            }
+
+            Spacer(modifier = Modifier.weight(1f))
+
+            // 三个管理操作
+            ProfileActionButton(
+                text = if (memory.isPublic) "改为私密" else "改为公开",
+                onClick = onTogglePublic,
+            )
+            ProfileActionButton(text = "修改", onClick = onEdit)
+            ProfileActionButton(
+                text = "删除",
+                danger = true,
+                onClick = onDelete,
+            )
+        }
+    }
+}
+
+/** 「我的」页里的小操作按钮(浅底深字,和磨砂风格一致) */
+@Composable
+private fun ProfileActionButton(
+    text: String,
+    danger: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(9.dp))
+            .background(Color(0x14000000))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 7.dp),
+    ) {
+        Text(
+            text = text,
+            fontSize = 13.sp,
+            // 删除用暗红,其他用墨色 —— 都比白字在浅底上清楚得多
+            color = if (danger) Color(0xFF9E3B32) else profileInk,
+        )
     }
 }
 

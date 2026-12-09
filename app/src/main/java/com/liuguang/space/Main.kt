@@ -191,9 +191,11 @@ fun mainApp(scope: SpatialAppScope) =
             PicoTheme {
                 Box(
                     modifier = Modifier
+                        // 用户要求"我的界面相对再大一点好看清楚"
+                        // 加了光团管理列表(每条两行 + 三个按钮),原 420x380 太小
                         .windowConstraints(
-                            minWidth = 420.dp, minHeight = 380.dp,
-                            maxWidth = 560.dp, maxHeight = 640.dp,
+                            minWidth = 620.dp, minHeight = 700.dp,
+                            maxWidth = 820.dp, maxHeight = 1000.dp,
                         )
                         .clip(RoundedCornerShape(32.dp))
                         .backgroundMaterial(enable = true, style = Material.Thick),
