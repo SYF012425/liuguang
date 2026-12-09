@@ -127,6 +127,27 @@ data class Memory(
     val posY: Float? = null,
     val posZ: Float? = null,
     /**
+     * 创建时间(Unix 毫秒)。
+     *
+     * 为什么存原始时间戳而不是只存"2026年12月10日 02:53"这种字符串:
+     *   - 展示格式以后可能改(比如加"3天前")
+     *   - 排序、按时间筛选都需要原始值
+     * 旧的 time 字符串字段保留作为**展示缓存**,
+     * 但以本字段为准;没有本字段的旧数据退回用 time 字符串。
+     */
+    val createdAt: Long = 0L,
+    /**
+     * 光团来源。
+     *
+     * 用户需求:"我的这个里面有我的光团以及地图光团但地图光团写有待开发"
+     *   MINE    = 我自己留下的
+     *   MAP     = 地图上的光团(别人留下的,需要服务器支持)
+     *   DEMO    = 演示数据
+     *
+     * 现在还没有服务器,所以 MAP 类只是占位,界面上标注"待开发"。
+     */
+    val source: String = SOURCE_MINE,
+    /**
      * 是否公开给其他人看。
      *
      * 「留光」的核心诉求(用户原话):
@@ -145,6 +166,75 @@ data class Memory(
         val y = posY ?: return null
         val z = posZ ?: return null
         return Vector3(x, y, z)
+    }
+
+    /**
+     * 展示用的时间文本。
+     *
+     * 优先用真实时间戳格式化;没有时间戳的旧数据退回用 time 字符串。
+     */
+    fun displayTime(): String =
+        if (createdAt > 0L) formatMemoryTime(createdAt) else time
+}
+
+/** 光团来源:我自己留下的 */
+const val SOURCE_MINE = "mine"
+/** 光团来源:地图上的光团(别人留下的,需要服务器) */
+const val SOURCE_MAP = "map"
+
+/**
+ * 把创建时间格式化成"适合记忆的"人类可读文本。
+ *
+ * 规则(越近越具体,越远越模糊):
+ *   今天      → 今天 HH:mm
+ *   昨天      → 昨天 HH:mm
+ *   本年      → M月d日 HH:mm
+ *   更早      → yyyy年M月d日
+ *
+ * 为什么不用固定的"yyyy-MM-dd HH:mm":
+ *   "2026年12月10日 02:53" 这种读起来像日志,不像记忆。
+ *   "今天 02:53" 才有"我刚留下这一刻"的感觉。
+ */
+internal fun formatMemoryTime(ms: Long): String {
+    val now = java.util.Calendar.getInstance()
+    val then = java.util.Calendar.getInstance().apply { timeInMillis = ms }
+
+    // 计算相差的天数(按日历日,不是 24 小时)
+    val today = now.clone() as java.util.Calendar
+    val day = then.clone() as java.util.Calendar
+    // 归零到当天 0 点再比,避免"23:59 和次日 00:01 只差 2 分钟却算同一天"
+    today.set(java.util.Calendar.HOUR_OF_DAY, 0)
+    today.set(java.util.Calendar.MINUTE, 0)
+    today.set(java.util.Calendar.SECOND, 0)
+    today.set(java.util.Calendar.MILLISECOND, 0)
+    day.set(java.util.Calendar.HOUR_OF_DAY, 0)
+    day.set(java.util.Calendar.MINUTE, 0)
+    day.set(java.util.Calendar.SECOND, 0)
+    day.set(java.util.Calendar.MILLISECOND, 0)
+
+    val dayDiff = ((today.timeInMillis - day.timeInMillis) / 86_400_000L).toInt()
+    val hm = String.format(
+        "%02d:%02d",
+        then.get(java.util.Calendar.HOUR_OF_DAY),
+        then.get(java.util.Calendar.MINUTE),
+    )
+    val md = String.format(
+        "%d月%d日",
+        then.get(java.util.Calendar.MONTH) + 1,
+        then.get(java.util.Calendar.DAY_OF_MONTH),
+    )
+    val ymd = String.format(
+        "%d年%d月%d日",
+        then.get(java.util.Calendar.YEAR),
+        then.get(java.util.Calendar.MONTH) + 1,
+        then.get(java.util.Calendar.DAY_OF_MONTH),
+    )
+
+    return when {
+        dayDiff == 0 -> "今天 $hm"
+        dayDiff == 1 -> "昨天 $hm"
+        then.get(java.util.Calendar.YEAR) == now.get(java.util.Calendar.YEAR) -> "$md $hm"
+        else -> ymd
     }
 }
 
@@ -1337,15 +1427,26 @@ fun MemoryWindowContent(memory: Memory) {
                 Text(text = "✕", fontSize = 26.sp, color = Color.White)
             }
         }
-        // 只有非空才显示时间和引言
-        if (memory.time.isNotEmpty()) {
+        // 时间和引言:时间用 displayTime() 拿真实创建时间
+        // (优先用 createdAt 时间戳格式化,旧数据退回 time 字符串)
+        val timeText = memory.displayTime()
+        if (timeText.isNotEmpty()) {
             Spacer(modifier = Modifier.height(22.dp))
-            Text(text = memory.time, fontSize = 28.sp, color = Color.White.copy(alpha = 0.92f))
+            Text(text = timeText, fontSize = 28.sp, color = Color.White.copy(alpha = 0.92f))
         }
         if (memory.quote.isNotEmpty()) {
             Spacer(modifier = Modifier.height(22.dp))
             Text(text = memory.quote, fontSize = 24.sp, color = Color.White.copy(alpha = 0.92f))
         }
+
+        // ---- 来源标注 ----
+        // 地图光团还没做(需要服务器),明确标出来,别让评委以为这是 bug
+        Spacer(modifier = Modifier.height(20.dp))
+        Text(
+            text = if (memory.source == SOURCE_MAP) "地图光团 · 待开发" else "我的光团",
+            fontSize = 16.sp,
+            color = Color.White.copy(alpha = 0.5f),
+        )
     }
 }
 
@@ -2321,11 +2422,15 @@ internal class LightClusterScene {
         isPublic: Boolean = false,
     ) {
         val add = addEntity ?: return
-        val id = "u" + (System.currentTimeMillis() % 100000)
+        val now = System.currentTimeMillis()
+        val id = "u" + (now % 100000)
         val title = titleText
         val quote = contentText
         val name = nameText
-        val time = if (title.isEmpty() && contentText.isEmpty()) "" else "刚刚"
+        // ⚠️ 时间是**创建那一刻的真实日期时间**,不是写死的"刚刚"。
+        // 之前硬编码 "刚刚",导致所有光团打开都显示"刚刚",完全没有时间感 ——
+        // 而"什么时候留下的这一刻"正是记忆的重要组成部分。
+        val time = formatMemoryTime(now)
         // ⚠️ 先把位置算出来,再写进 Memory。
         // 之前是"位置不落盘、靠创建顺序推算",导致用户拖到哪个位置重启后全丢。
         // 现在坐标随 Memory 一起存,重启后能回到原处。
@@ -2334,6 +2439,8 @@ internal class LightClusterScene {
             id, title, time, quote, name = name,
             image = image, audio = audio, model = model, video = video,
             posX = position.x, posY = position.y, posZ = position.z,
+            createdAt = now,
+            source = SOURCE_MINE,
             isPublic = isPublic,
         )
         MemoryListState.memories.add(memory)

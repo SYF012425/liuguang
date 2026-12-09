@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -1165,20 +1166,114 @@ fun ProfileWindowContent() {
 
         Spacer(modifier = Modifier.height(26.dp))
 
-        // 占位:后续内容(我留下的光团 / 收藏 / 设置等)加在这里
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(150.dp)
-                .clip(RoundedCornerShape(18.dp))
-                .background(Color(0x14FFFFFF)),
-            contentAlignment = Alignment.Center,
+        // ---- 我的光团 ----
+        // 用 MemoryListState 里的真实数据,显示数量和最近几条的时间和名字
+        val mine = MemoryListState.memories.filter { it.source == SOURCE_MINE }
+        ProfileSection(
+            title = "我的光团",
+            count = mine.size,
+            subtitle = if (mine.isEmpty()) "还没有留下任何光团" else "你在这个空间里留下的记忆",
+        ) {
+            if (mine.isEmpty()) {
+                Text(
+                    text = "长按空间空白处 → 新建,就能留下第一团光",
+                    fontSize = 14.sp,
+                    color = Color.White.copy(alpha = 0.5f),
+                )
+            } else {
+                // 只列最近 5 条,避免窗口太长
+                mine.takeLast(5).reversed().forEach { m ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = m.name.ifEmpty { m.title.ifEmpty { "未命名光团" } },
+                            fontSize = 16.sp,
+                            color = Color.White.copy(alpha = 0.9f),
+                        )
+                        Text(
+                            text = m.displayTime(),
+                            fontSize = 13.sp,
+                            color = Color.White.copy(alpha = 0.55f),
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        // ---- 地图光团(待开发)----
+        // 用户明确要求:"我的这个里面有我的光团以及地图光团但地图光团写有待开发"
+        // 真要做需要服务器 + 空间锚点共享,这是后续规划。
+        ProfileSection(
+            title = "地图光团",
+            count = null,
+            subtitle = "别人在附近留下的光团",
+            comingSoon = true,
         ) {
             Text(
-                text = "更多内容后续加入",
-                fontSize = 15.sp,
+                text = "待开发 · 需要服务器与空间锚点共享",
+                fontSize = 14.sp,
                 color = Color.White.copy(alpha = 0.45f),
             )
         }
+    }
+}
+
+/**
+ * 「我的」页里的一个分区卡片。
+ *
+ * @param count      右上角数量;null 表示不显示(如"待开发"的分区)
+ * @param comingSoon 未开发的功能:整张卡淡化 + 右上角标"待开发"
+ */
+@Composable
+private fun ProfileSection(
+    title: String,
+    count: Int?,
+    subtitle: String,
+    comingSoon: Boolean = false,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val dim = if (comingSoon) 0.55f else 1f
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(Color(0x14FFFFFF))
+            .padding(horizontal = 18.dp, vertical = 16.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = title,
+                fontSize = 19.sp,
+                color = Color.White.copy(alpha = 0.92f * dim),
+            )
+            Text(
+                text = when {
+                    comingSoon -> "待开发"
+                    count != null -> "$count 个"
+                    else -> ""
+                },
+                fontSize = 14.sp,
+                color = if (comingSoon) Color(0xFFFFC97A).copy(alpha = 0.8f)
+                else Color.White.copy(alpha = 0.5f),
+            )
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = subtitle,
+            fontSize = 13.sp,
+            color = Color.White.copy(alpha = 0.5f * dim),
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+        content()
     }
 }

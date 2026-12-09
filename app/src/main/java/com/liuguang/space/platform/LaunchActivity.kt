@@ -67,6 +67,12 @@ class LaunchActivity : SpatialLaunchActivity() {
                     com.liuguang.space.content.AuthControl.logout?.invoke()
                     com.liuguang.space.content.AuthState.currentUser.value = null
                 }
+                "com.liuguang.DEBUG_PROFILE" -> {
+                    // 调试专用:直接打开「我的」窗口(模拟器上窗口内按钮点不到)。
+                    // 用法:adb shell am broadcast -a com.liuguang.DEBUG_PROFILE
+                    android.util.Log.i("liuguang", "DEBUG_PROFILE received")
+                    com.liuguang.space.content.DockControl.debugProfile?.invoke()
+                }
             }
         }
     }
@@ -103,6 +109,11 @@ class LaunchActivity : SpatialLaunchActivity() {
         registerReceiver(
             debugReceiver,
             IntentFilter("com.liuguang.DEBUG_LOGOUT"),
+            Context.RECEIVER_EXPORTED,
+        )
+        registerReceiver(
+            debugReceiver,
+            IntentFilter("com.liuguang.DEBUG_PROFILE"),
             Context.RECEIVER_EXPORTED,
         )
     }

@@ -56,6 +56,10 @@ internal object MemoryStore {
                             posZ = o.optFloatOrNull("posZ"),
                             // 可见性:旧存档没有这个字段 -> 默认 false(私密,隐私优先)
                             isPublic = o.optBoolean("isPublic", false),
+                            // 创建时间戳:旧存档没有 -> 0,展示时退回 time 字符串
+                            createdAt = o.optLong("createdAt", 0L),
+                            // 来源:旧存档没有 -> 我的光团
+                            source = o.optString("source", SOURCE_MINE),
                         )
                     )
                 }
@@ -88,6 +92,10 @@ internal object MemoryStore {
                         put("posZ", m.posZ ?: JSONObject.NULL)
                         // 公开 / 私密
                         put("isPublic", m.isPublic)
+                        // 创建时间戳(展示时用 formatMemoryTime 格式化)
+                        put("createdAt", m.createdAt)
+                        // 来源:我的 / 地图
+                        put("source", m.source)
                     }
                 )
             }
