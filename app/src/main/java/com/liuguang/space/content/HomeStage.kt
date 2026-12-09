@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -358,33 +359,14 @@ fun HomeStage() {
             nav.openWindowContainer("auth_window")
         }
     }
-    // 唤出竖向快捷面板(WindowContainer 版)
-    //
-    // ⚠️ 每次 open 都会新建一个 SpatialStubActivity。
-    // 如果不在打开前先关掉已有的,反复唤出会**叠出多个面板**
-    // (实测出现过 3 个重叠、留出一圈毛边接缝,还有 12 个 stub 堆积)。
-    // 所以先 close 再 open。
-    //
-    // 但 close + open 对**同一个窗口**连续调用会触发容器生命周期冲突,
-    // 所以用一个短延迟把两步错开一帧,避免"点了要卡 1 秒"。
-    var dockOpen by remember { mutableStateOf(false) }
+    // 唤出快捷面板(WindowContainer)
     DockControl.debugShow = {
-        if (!dockOpen) {
-            dockOpen = true
-            android.util.Log.i("liuguang", "open dock_window")
-            navigator.closeWindowContainer("dock_window")
-            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                navigator.openWindowContainer("dock_window")
-            }, 120L)
-        } else {
-            android.util.Log.i("liuguang", "dock already open, ignore")
-        }
+        android.util.Log.i("liuguang", "open dock_window")
+        navigator.openWindowContainer("dock_window")
     }
 
-    // ---- 快捷面板三个按钮的实际动作 ----
-    // 面板现在是 WindowContainer(dock_window),点击后先关掉它,再打开目标窗口。
-    // 注意:不要对**同一个**窗口做 close+open,会触发容器生命周期冲突导致卡顿。
-    // 这里关的是 dock_window、开的是另一个窗口,没有问题。
+    // ---- 三个快捷动作 ----
+    // 点击后先关掉工具条窗口,再打开目标窗口(关的是不同窗口,不会冲突)
     DockControl.debugCreate = {
         CreateState.title.value = androidx.compose.ui.text.input.TextFieldValue("")
         CreateState.content.value = androidx.compose.ui.text.input.TextFieldValue("")
@@ -395,19 +377,16 @@ fun HomeStage() {
         CreateState.video.value = null
         CreateState.naming.value = false
         CreateState.renameTargetId.value = null
-        dockOpen = false
         navigator.closeWindowContainer("dock_window")
         navigator.openWindowContainer("create_window")
     }
     DockControl.debugSettings = {
-        android.util.Log.i("liuguang", "dock 设置 clicked -> open settings_window")
-        dockOpen = false
+        android.util.Log.i("liuguang", "dock 设置 -> open settings_window")
         navigator.closeWindowContainer("dock_window")
         navigator.openWindowContainer("settings_window")
     }
     DockControl.debugProfile = {
-        android.util.Log.i("liuguang", "dock 我的 clicked -> open me_window")
-        dockOpen = false
+        android.util.Log.i("liuguang", "dock 我的 -> open me_window")
         navigator.closeWindowContainer("dock_window")
         navigator.openWindowContainer("me_window")
     }
@@ -431,8 +410,6 @@ fun HomeStage() {
         while (true) {
             scene.animate()
             intro.tick()
-            // 工具条已改为 WindowContainer 实现,出现/收起由系统窗口动画负责,
-            // 不再需要逐帧推进 DockState / applyDockState。
             delay(16L)
         }
     }
@@ -671,13 +648,11 @@ fun HomeStage() {
                             // 2) 命中了背景碰撞平面 —— 这是"点空白处"的正常路径
                             val isBlank = target == null || scene.isBackground(target)
                             if (isBlank) {
-                                // ---- 长按空白处:唤出竖向快捷面板(WindowContainer)----
+                                // ---- 长按空白处:唤出 3D 快捷球(新建 / 设置 / 我的)----
                                 //
-                                // 架构变更后这里变得很简单:面板是 dock_window,
-                                // 点击由系统窗口处理,不再需要任何场景层几何判定。
-                                // (之前工具条是 AttachmentPanel,点击收不到,
-                                //  所以堆了 isInsideDock / handleDockTap / 屏幕兜底一大套,
-                                //  现在全部不需要了。)
+                                // 为什么是 3D 实体而不是窗口:
+                                // WindowContainer 宽度有系统硬下限(640px),做成工具条必然又宽又笨;
+                                // 3D 实体尺寸完全自由,点击也可靠(和光团同一套机制)。
                                 if (isLong) {
                                     android.util.Log.i("liuguang", "long-press blank -> open dock_window")
                                     DockControl.debugShow?.invoke()
@@ -969,150 +944,173 @@ fun VideoControlPanel() {
  * - 不能像贴片那样自由拖到空间任意位置(但系统窗口本身可拖动)。
  * 换来的是**点击一定可用**,这是最基础的可用性,优先级高于视觉。
  *
- * 视觉仍然保持原来的竖向胶囊风格:极淡白底 + 白色细描边 + 三个图标竖排。
+ * 视觉:磨砂白玻璃(实时模糊) + 深青灰墨色图标,横版三个按钮。
  */
 @Composable
-fun SpatialDockContent() {
+fun SpatialDockContent(modifier: Modifier = Modifier) {
     val ctx = LocalContext.current
 
-    // ⚠️ 关键:windowConstraints 只约束**内容绘制范围**,不会改变窗口本身大小。
-    // 实测 dock_window 打开后实际尺寸是系统的默认 640×800,
-    // 于是"120dp 的窄胶囊"被画在一个 640×800 的大窗口里,又大又空,
-    // 还因为居中显示而偏到视野边缘 —— 这就是"能点但不好看"的根因。
-    //
-    // 官方提供了运行时改窗口尺寸的 API:
-    //   SpatialContainerUtils.resizeCurrentWindowContainer(context, widthPx, heightPx)
-    // 在内容首次组合时调一次,把窗口真正压成细长条。
+    // 窗口宽度有系统硬下限(640px),但窗口底板已关掉(enableMaterialBackground=false),
+    // 所以真正的可见区域就是下面这条窄胶囊。
     LaunchedEffect(Unit) {
-        // 尝试压窄窗口。
-        // ⚠️ 实测:高度能压到 880,但**宽度有系统下限** ——
-        // 请求 300 宽,系统实际给的是 640(正好是屏宽 2560 的 1/4)。
-        // 所以不要再指望把窗口做成"细长条",改成让内容在 640 宽里居中、
-        // 并且把条目做成横向"图标+文字"的布局,填满宽度才好看。
         val ok = runCatching {
             com.pico.spatial.ui.platform.resize.SpatialContainerUtils
-                .resizeCurrentWindowContainer(ctx, 420, 760)
+                .resizeCurrentWindowContainer(ctx, 640, 1240)
         }.getOrElse { false }
         android.util.Log.i("liuguang", "dock resize -> $ok")
     }
 
-    Column(
-        // 铺满窗口 + 垂直均分。
-        // ⚠️ 窗口实际宽度由系统决定(最小 640px),这里必须 fillMaxSize,
-        // 否则内容会贴左对齐、右边留一大片空白(实测过)。
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(vertical = 20.dp, horizontal = 16.dp),
-        verticalArrangement = Arrangement.SpaceEvenly,
-        horizontalAlignment = Alignment.CenterHorizontally,
+    // 外层铺满窗口(透明),内层是用户看到的白磨砂窄胶囊
+    Box(
+        modifier = modifier.fillMaxSize(),
+        contentAlignment = Alignment.Center,
     ) {
-        // ---- 新建光团 ----
-        DockItem(
-            label = "新建",
-            onClick = { DockControl.debugCreate?.invoke() },
-        ) {
-            Box(modifier = Modifier.size(52.dp), contentAlignment = Alignment.Center) {
-                // 青色柔光底
-                Box(
-                    modifier = Modifier.size(48.dp).clip(RoundedCornerShape(24.dp))
-                        .background(Brush.radialGradient(listOf(Color(0x557FE7FF), Color(0x007FE7FF)))),
+        Column(
+            modifier = Modifier
+                // ★ 宽度:136dp ≈ 285px,是窗口 640px 的 45% —— 明显变窄
+                .width(136.dp)
+                .clip(RoundedCornerShape(68.dp))
+                // 白磨砂质感:必须**半透明**,让背后房间隐约透出来。
+                // 之前用 0xF2(95% 不透明)导致胶囊几乎纯白,
+                // 白色图标融在里面完全看不见 —— 这是实测踩到的。
+                // 现在降到 ~65%:能看清是块磨砂玻璃,白色图标也有对比。
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            Color(0xBFFFFFFF),   // 顶部受光,稍亮
+                            Color(0xA6F0F4F7),   // 中部
+                            Color(0xB8FFFFFF),   // 底部反光
+                        )
+                    )
                 )
-                // 加号:用深青色,在浅色窗口上才看得清
-                Box(modifier = Modifier.size(4.dp, 30.dp).clip(RoundedCornerShape(2.dp)).background(Color(0xFF2E8FB8)))
-                Box(modifier = Modifier.size(30.dp, 4.dp).clip(RoundedCornerShape(2.dp)).background(Color(0xFF2E8FB8)))
+                // 极细白描边:勾轮廓 + 增加玻璃厚度感
+                .border(
+                    width = 1.dp,
+                    brush = Brush.verticalGradient(
+                        listOf(
+                            Color(0xFFFFFFFF),
+                            Color(0x4DFFFFFF),
+                            Color(0xB3FFFFFF),
+                        )
+                    ),
+                    shape = RoundedCornerShape(68.dp),
+                )
+                .padding(vertical = 26.dp),
+            verticalArrangement = Arrangement.spacedBy(0.dp, Alignment.CenterVertically),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            // ---- 新建 ----
+            DockItem(label = "新建", onClick = { DockControl.debugCreate?.invoke() }) {
+                Box(modifier = Modifier.size(46.dp), contentAlignment = Alignment.Center) {
+                    // 光晕
+                    Box(
+                        modifier = Modifier.size(44.dp).clip(RoundedCornerShape(22.dp))
+                            .background(
+                                Brush.radialGradient(
+                                    listOf(Color(0x2E1E6E8C), Color(0x001E6E8C))
+                                )
+                            ),
+                    )
+                    // 加号:深青灰,在白色磨砂上清晰
+                    Box(
+                        modifier = Modifier.size(2.5.dp, 22.dp)
+                            .clip(RoundedCornerShape(2.dp)).background(authInk)
+                    )
+                    Box(
+                        modifier = Modifier.size(22.dp, 2.5.dp)
+                            .clip(RoundedCornerShape(2.dp)).background(authInk)
+                    )
+                }
+            }
+
+            DockDivider()
+
+            // ---- 设置 ----
+            DockItem(label = "设置", onClick = { DockControl.debugSettings?.invoke() }) {
+                Box(modifier = Modifier.size(46.dp), contentAlignment = Alignment.Center) {
+                    Box(
+                        modifier = Modifier.size(44.dp).clip(RoundedCornerShape(22.dp))
+                            .background(
+                                Brush.radialGradient(
+                                    listOf(Color(0x241E6E8C), Color(0x001E6E8C))
+                                )
+                            ),
+                    )
+                    // 齿轮:细外圈 + 中心点
+                    Box(
+                        modifier = Modifier.size(22.dp).clip(RoundedCornerShape(11.dp))
+                            .border(1.5.dp, authInk, RoundedCornerShape(11.dp))
+                    )
+                    Box(
+                        modifier = Modifier.size(6.dp)
+                            .clip(RoundedCornerShape(3.dp)).background(authInk)
+                    )
+                }
+            }
+
+            DockDivider()
+
+            // ---- 我的 ----
+            DockItem(label = "我的", onClick = { DockControl.debugProfile?.invoke() }) {
+                Box(modifier = Modifier.size(46.dp), contentAlignment = Alignment.Center) {
+                    Box(
+                        modifier = Modifier.size(44.dp).clip(RoundedCornerShape(22.dp))
+                            .background(
+                                Brush.radialGradient(
+                                    listOf(Color(0x241E6E8C), Color(0x001E6E8C))
+                                )
+                            ),
+                    )
+                    // 人形:头 + 肩(offset 摆位,align+padding 会压扁)
+                    Box(
+                        modifier = Modifier.offset(y = (-6).dp).size(11.dp)
+                            .clip(RoundedCornerShape(6.dp)).background(authInk)
+                    )
+                    Box(
+                        modifier = Modifier.offset(y = 7.dp).width(21.dp).height(10.dp)
+                            .clip(RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp))
+                            .background(authInk)
+                    )
+                }
             }
         }
-
-        // 细分隔线(渐隐到两端)
-        DockDivider()
-
-        // ---- 设置 ----
-        DockItem(
-            label = "设置",
-            onClick = { DockControl.debugSettings?.invoke() },
-        ) {
-            Box(
-                modifier = Modifier.size(52.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(
-                            Brush.radialGradient(
-                                listOf(Color(0x447FE7FF), Color(0x007FE7FF))
-                            )
-                        ),
-                )
-                // 齿轮:外圈 + 中心点
-                Box(
-                    modifier = Modifier
-                        .size(30.dp)
-                        .clip(RoundedCornerShape(15.dp))
-                        .border(3.dp, Color(0xFF2E8FB8), RoundedCornerShape(15.dp)),
-                )
-                Box(
-                    modifier = Modifier
-                        .size(9.dp)
-                        .clip(RoundedCornerShape(5.dp))
-                        .background(Color(0xFF2E8FB8)),
-                )
-            }
         }
-
-        DockDivider()
-
-        // ---- 我的 ----
-        DockItem(
-            label = "我的",
-            onClick = { DockControl.debugProfile?.invoke() },
-        ) {
-            Box(
-                modifier = Modifier.size(52.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(
-                            Brush.radialGradient(
-                                listOf(Color(0x447FE7FF), Color(0x007FE7FF))
-                            )
-                        ),
-                )
-                // 人形:头 + 肩,用 offset 精确摆位(align+padding 会把图形压扁)
-                Box(
-                    modifier = Modifier
-                        .offset(y = (-7).dp)
-                        .size(13.dp)
-                        .clip(RoundedCornerShape(7.dp))
-                        .background(Color(0xFF2E8FB8)),
-                )
-                Box(
-                    modifier = Modifier
-                        .offset(y = 8.dp)
-                        .width(25.dp)
-                        .height(12.dp)
-                        .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
-                        .background(Color(0xFF2E8FB8)),
-                )
-            }
-        }
-    }
 }
 
-/** 工具条里的渐隐分隔线 */
+/**
+ * 工具条图标与文字颜色:纯白。
+ *
+ * 用户明确要求:不要绿(之前的深青 #1E6E8C 看着发绿)、不要黑、不要灰。
+ * 白磨砂胶囊 + 白色图标,靠胶囊本身比背景略暗的一点点差别形成层次,
+ * 这才是"干净高级"的观感。
+ */
+private val authInk = Color.White
+
+/** 横版工具条的竖向分隔线(磨砂白底上用深色低透明度) */
+@Composable
+private fun DockDividerV() {
+    Box(
+        modifier = Modifier
+            .width(1.dp)
+            .height(64.dp)
+            .background(
+                brush = Brush.verticalGradient(
+                    listOf(Color.Transparent, Color(0x261E6E8C), Color.Transparent)
+                )
+            ),
+    )
+}
+
+/** 工具条里的渐隐分隔线(兼容旧调用) */
 @Composable
 private fun DockDivider() {
     Box(
         modifier = Modifier
-            .width(40.dp)
+            .width(72.dp)
             .height(1.dp)
             .background(
                 brush = Brush.horizontalGradient(
-                    listOf(Color.Transparent, Color(0x33FFFFFF), Color.Transparent)
+                    listOf(Color.Transparent, Color(0x261E6E8C), Color.Transparent)
                 )
             ),
     )
@@ -1129,18 +1127,16 @@ private fun DockDivider() {
  *
  * 现在只用 clickable 的 interactionSource 做按压反馈,不再自己拦手势。
  *
- * 布局:横向(图标在左、文字在右),整行可点。
- * 原因:窗口实际宽度被系统限制在 640px(约 200dp),竖排会显得又空又瘦;
- * 横向排布能填满宽度,更像"菜单项",点击区域也更大更好点。
- * 按压时:整行浮出青色柔光 + 轻微放大。
+ * 布局:竖排(图标在上、文字在下),因为横版工具条里每个按钮是一列,
+ * 竖排占的宽度小、三个按钮横排才匀称。
+ * 按压时:背景浮出淡青柔光 + 轻微放大。
  */
 @Composable
 private fun DockItem(
     label: String,
-    // 窗口是浅色磨砂,Material.Thick 下背景偏白 —— 文字必须用深色才看得清。
-    // (之前在深色贴片上用青白,搬到浅色窗口后完全看不见,这是实测踩到的)
-    accent: Color = Color(0xFF2E8FB8),
-    glow: Color = Color(0x557FE7FF),
+    // 纯白图标 + 纯白文字(不要绿/黑/灰,用户明确要求)
+    accent: Color = Color.White,
+    glow: Color = Color(0x26FFFFFF),
     onClick: () -> Unit,
     icon: @Composable () -> Unit,
 ) {
@@ -1148,20 +1144,20 @@ private fun DockItem(
     val pressed by interaction.collectIsPressedAsState()
     // 按压时轻微放大,做"按下去有反应"的手感
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 1.05f else 1f,
+        targetValue = if (pressed) 1.08f else 1f,
         animationSpec = tween(durationMillis = 90),
         label = "dock_item_scale",
     )
 
-    Row(
+    Column(
         modifier = Modifier
-            .fillMaxWidth()
-            .height(84.dp)
+            .width(104.dp)
+            .height(112.dp)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
             }
-            .clip(RoundedCornerShape(26.dp))
+            .clip(RoundedCornerShape(30.dp))
             .background(if (pressed) glow else Color.Transparent)
             // 系统级空间悬停效果(参照官方 SpatialUI 示例):
             // 高亮由 PICO OS 在**客户端进程之外**完成,不占应用渲染开销。
@@ -1171,15 +1167,15 @@ private fun DockItem(
                 indication = null,
                 onClick = onClick,
             ),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         icon()
-        Spacer(modifier = Modifier.width(12.dp))
+        Spacer(modifier = Modifier.height(8.dp))
         Text(
             text = label,
-            fontSize = 17.sp,
-            color = if (pressed) Color(0xFF0F5C7A) else accent,
+            fontSize = 16.sp,
+            color = accent,
         )
     }
 }
@@ -1867,6 +1863,127 @@ internal class LightClusterScene {
     fun isBackground(target: Entity?): Boolean {
         val bg = backgroundHitPlane ?: return false
         return target == bg
+    }
+
+    // -----------------------------------------------------------------------
+    // 3D 快捷按钮(新建 / 设置 / 我的)
+    //
+    // 为什么用 3D 实体而不是窗口:
+    //   WindowContainer 的宽度有系统硬下限(实测 640px = 屏宽 1/4),
+    //   windowConstraints / resizeCurrentWindowContainer / 透明窗口都不管用,
+    //   做成"工具条"必然又宽又笨重。
+    //   而 3D 实体的尺寸完全由代码控制,想多小就多小,
+    //   点击也可靠(和光团同一套 CollisionComponent + InteractableComponent)。
+    //
+    // 视觉:三颗发光小球竖排 —— 用项目和光团/开场隧道环同一套青白色语言,
+    //       在真实房间里自然发亮,比贴片窗口更有空间感。
+    // -----------------------------------------------------------------------
+
+    /** 三颗快捷球(顺序:新建 / 设置 / 我的) */
+    private val dockSpheres = mutableListOf<Entity>()
+    private val dockSphereBalls = mutableListOf<Entity>()   // 可见球体(脉动)
+    private val dockSphereHalos = mutableListOf<Entity>()   // 外圈光晕(反向脉动)
+    private var dockSpheresRoot: Entity? = null
+    private var dockSpheresOn = false
+
+    /** 建三颗球(只建一次,之后靠 enabled 控制显示) */
+    fun buildDockSpheres() {
+        if (dockSpheresRoot != null) return
+        val add = addEntity ?: return
+        val root = Entity().apply { setName("dock_spheres_root") }
+        root.components.set(TransformComponent().apply {
+            // 放在**视线右前方**,但不要太靠边:
+            //   之前 x=0.62 会让球跑到画面右缘,收回到 0.42;
+            //   y 从 1.02 提到 1.18(接近眼高),三颗球竖向排列时居中偏右,更稳。
+            //   z=-1.2 比光团(约 -1.5)更近一点,保证可点到、也更有"浮在手边"的感觉。
+            setPosition(Vector3(0.42f, 1.18f, -1.20f))
+        })
+        add(root)
+        dockSpheresRoot = root
+
+        repeat(3) { i ->
+            // 外层:承担射线碰撞(比可见球略大,更好点)
+            val hit = Entity().apply {
+                setName("dock_sphere_$i")
+                components.set(InteractableComponent())
+                components.set(
+                    CollisionComponent(
+                        collisionShape = listOf(ShapeResource.createSphere(0.085f)),
+                        physicsMaterial = PhysicsMaterialResource(),
+                    )
+                )
+                components.set(TransformComponent().apply {
+                    // 间距 0.15m:三颗球纵向排列总高约 0.45m,眼高附近正好
+                    setPosition(Vector3(0f, 0.15f - i * 0.15f, 0f))
+                })
+                enabled = false
+            }
+            // 内层:可见的发光球
+            // 注意:UnlitMaterial 的构造器是 private,必须用 UnlitMaterial.create()
+            // (光团 LightCluster 也是这么写的),材质通过 ModelComponent 一起设置。
+            val ball = Entity().apply {
+                setName("dock_sphere_ball_$i")
+                val mat = UnlitMaterial.create().apply {
+                    setBaseColor(Color4(0.80f, 0.95f, 1f, 1f))
+                    setBlendingMode(BlendingMode.TRANSPARENT)
+                    setOpacity(0.92f)
+                }
+                components.set(ModelComponent(MeshResource.createSphere(0.042f), mat))
+                enabled = false
+            }
+            // 光晕:外面套一层更大的半透明球,让球看起来是"发光的"而不是白点
+            val halo = Entity().apply {
+                setName("dock_sphere_halo_$i")
+                val mat = UnlitMaterial.create().apply {
+                    setBaseColor(Color4(0.63f, 0.91f, 1f, 1f))
+                    setBlendingMode(BlendingMode.TRANSPARENT)
+                    setOpacity(0.16f)
+                }
+                components.set(ModelComponent(MeshResource.createSphere(0.082f), mat))
+                enabled = false
+            }
+            hit.addChild(ball)
+            hit.addChild(halo)
+            root.addChild(hit)
+            dockSpheres.add(hit)
+            dockSphereBalls.add(ball)
+            dockSphereHalos.add(halo)
+        }
+        android.util.Log.i("liuguang", "dock spheres built")
+    }
+
+    /** 显示/隐藏三颗快捷球 */
+    fun setDockSpheresVisible(v: Boolean) {
+        buildDockSpheres()
+        dockSpheresOn = v
+        dockSpheres.forEach { it.enabled = v }
+        dockSphereBalls.forEach { it.enabled = v }
+        dockSphereHalos.forEach { it.enabled = v }
+        android.util.Log.i("liuguang", "dock spheres visible=$v")
+    }
+
+    fun isDockSpheresVisible(): Boolean = dockSpheresOn
+
+    /** 命中的是不是快捷球;是则返回下标(0=新建 1=设置 2=我的),否则 -1 */
+    fun dockSphereIndex(target: Entity?): Int {
+        if (target == null || !dockSpheresOn) return -1
+        return dockSpheres.indexOf(target)
+    }
+
+    /** 快捷球呼吸脉动(让它们像"活的"光点,不是死球) */
+    fun animateDockSpheres(t: Float) {
+        if (!dockSpheresOn) return
+        dockSphereBalls.forEachIndexed { i, ball ->
+            val phase = t * 1.6f + i * 0.7f
+            val s = 1f + kotlin.math.sin(phase.toDouble()).toFloat() * 0.14f
+            ball.components[TransformComponent::class.java]?.setScaleVector(Vector3(s, s, s))
+        }
+        // 光晕反向微微呼吸:球亮时晕收、球暗时晕散,像真的在呼吸
+        dockSphereHalos.forEachIndexed { i, halo ->
+            val phase = t * 1.6f + i * 0.7f + 1.4f
+            val s = 1f + kotlin.math.sin(phase.toDouble()).toFloat() * 0.18f
+            halo.components[TransformComponent::class.java]?.setScaleVector(Vector3(s, s, s))
+        }
     }
 
     /**

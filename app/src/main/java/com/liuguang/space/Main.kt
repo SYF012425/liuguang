@@ -1,11 +1,15 @@
 package com.liuguang.space
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.liuguang.space.content.CreateWindowContent
 import com.liuguang.space.content.HomeStage
@@ -151,40 +155,28 @@ fun mainApp(scope: SpatialAppScope) =
         }
         // 竖向快捷面板(新建 / 设置 / 我的)
         //
-        // ⚠️ 从 AttachmentPanel 改为 WindowContainer:
-        // 贴片面板里的 Compose 控件实测收不到点击(entityUUID=0, hitHoverNodeIds=[]),
-        // 而 WindowContainer 的点击一直正常(新建/设置/登录窗口都验证过)。
-        // 可用性优先于"无边框贴片"的视觉。
+        // ⚠️ 宽度问题的最终解法(两条关键 API,都是官方文档给的):
+        //   1) WindowContainer 宽度有系统硬下限(实测 640px = 屏宽 1/4),
+        //      windowConstraints / resizeCurrentWindowContainer 都改不动;
+        //   2) 但 `enableMaterialBackground = false` 可以**关掉窗口的磨砂底板**,
+        //      让窗口只保留圆角裁切、不再渲染那圈半透明背景。
+        //      这样外面的"大方框"就消失了,只剩我们在内容里画的窄胶囊。
         //
-        // 尺寸说明:
-        //   窗口实际像素尺寸由 SpatialDockContent 里的
-        //   SpatialContainerUtils.resizeCurrentWindowContainer(420,760) 决定,
-        //   但系统有**最小宽度限制**(实测最少给 640px)。
-        //   所以这里不再用 windowConstraints 死锁宽高,直接 fillMaxSize ——
-        //   让内容始终铺满窗口,避免"内容只占一半、右边留白"的错位感。
+        // 官方出处:spatial-sdk_video_video-faqs_can-the-window-corner-radius-be-modified
+        //   "The window background panel is not rendered" when enableMaterialBackground = false
         WindowContainer(
             id = "dock_window",
             resizeType = ContainerResizeType.ContentSize,
             defaultCaptionBarType = CaptionBarType.AutomaticHide,
+            // ★ 关键:关掉窗口自带的磨砂底板,否则窄胶囊外面会套一个大方框
+            enableMaterialBackground = false,
         ) {
             PicoTheme {
-                Box(
-                    modifier = Modifier
-                        // ⚠️ 这里的宽高必须和窗口**实际像素尺寸**对得上。
-                        // 实测:resizeCurrentWindowContainer 请求 420x760,
-                        // 系统最小宽度限制让它变成 640x760 像素。
-                        // 640px 在该屏(2560 宽)下换算约 300dp。
-                        // 如果这里给太窄(比如 200dp),内容只占窗口左边一块,
-                        // 右边留白 + 圆角错位 —— 看起来就是"两层窗口叠着"的接缝。
-                        .fillMaxSize()
-                        .clip(RoundedCornerShape(40.dp))
-                        .backgroundMaterial(enable = true, style = Material.Thick),
-                ) {
+                Box(modifier = Modifier.fillMaxSize()) {
                     SpatialDockContent()
                 }
             }
         }
-        // 「我的」窗口(从工具条第三项打开)
         WindowContainer(
             id = "me_window",
             resizeType = ContainerResizeType.ContentSize,
