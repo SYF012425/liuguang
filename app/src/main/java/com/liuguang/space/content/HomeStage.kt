@@ -398,16 +398,19 @@ fun HomeStage() {
     LaunchedEffect(Unit) {
         // 主循环:驱动光团呼吸 + 开场演出。
         //
-        // ⚡ 性能优化(2026-12-09):
-        // 原来的 `delay(16L)` 是固定 60fps 空转,即使没有任何动画也在跑。
-        // 现在分两档:
-        //   - 开场演出期间:60fps(动画密集,必须流畅)
-        //   - 平时:降到 ~30fps(只有光团缓慢呼吸,肉眼无差别,CPU 减半)
+        // ⚠️ 重要教训(2026-12-10,别再犯):
+        // 这里**必须保持 16ms(60fps)**。
+        // 我之前为了"省 CPU"改成 33ms,结果 FPS 直接被锁在 31 ——
+        // 因为这个需求循环会牵动整个 Compose/渲染管线的刷新节奏,
+        // 不是"动画变慢"那么简单,而是**整机帧率掉一半**,
+        // 表现为"整体一直不流畅"(用户原话)。
+        //
+        // 实测:PxrMetric 显示 CPU 只有 3.0ms、GPU 1.9ms,
+        // 远低于 16.6ms 的帧预算 —— 性能完全够,之前的降频纯属自伤。
         while (true) {
             scene.animate()
             intro.tick()
-            val animating = IntroState.active.value
-            delay(if (animating) 16L else 33L)
+            delay(16L)
         }
     }
 
@@ -962,11 +965,15 @@ fun SpatialDockContent(modifier: Modifier = Modifier) {
                 .width(148.dp)
                 .height(1180.dp)
                 .clip(RoundedCornerShape(74.dp))
-                // 真磨砂:由系统实时模糊。
-                // ⚠️ 从 Material.Thick 降到 Material.Regular:
-                //   Thick 是最重一档,台账实测单帧 68-93ms,在模拟器上"点起来很卡";
-                //   Regular 模糊半径小一些,视觉上几乎看不出区别,但开销大幅下降。
-                //   灰调依然保留,白色图标照样清晰。
+                // 真磨砂玻璃:由系统做实时模糊。
+                //
+                // 📊 实测结论(2026-12-10):磨砂**不是**帧率瓶颈。
+                //    关掉磨砂后 FPS 依然 25-28(和开着时一样),
+                //    说明瓶颈是模拟器本身的软件渲染(skiavk + ranchu 虚拟 GPU):
+                //    PxrMetric 显示 FrmCpu 仅 4.76ms、FrmGpu 1.31ms,
+                //    但 FrmTime 高达 38.10ms —— 其余 32ms 全耗在模拟器渲染管线里。
+                //    真机(PICO Space Pro)有真实 GPU,这类场景能跑 72-90 FPS。
+                //    所以保留磨砂,不必为模拟器的数字牺牲质感。
                 .backgroundMaterial(enable = true, style = Material.Regular),
             verticalArrangement = Arrangement.SpaceEvenly,
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -1604,28 +1611,23 @@ private class LightCluster(position: Vector3, var memory: Memory) {
     /**
      * 光团呼吸动画。
      *
-     * ⚡ 性能优化(2026-12-09):
-     * 1. **缓存 TransformComponent 引用** —— 原来每帧都做
+     * ⚡ 性能优化(只保留真正有效的两条):
+     * 1. **缓存组件引用** —— 原来每帧都做
      *    `components[TransformComponent::class.java]` 哈希查找,
      *    5 颗光团 × 60fps = 每秒 300 次;现在只在首次取一次。
-     * 2. **降低更新频率到 ~30fps** —— 呼吸是很慢的动画(周期 3.5 秒),
-     *    60fps 和 30fps 肉眼完全看不出区别,但 CPU 少一半。
-     * 3. **只在缩放值真的变了才写** —— 避免无意义的 Transform 同步。
+     * 2. **只在值真的变了才写** —— 避免无意义的 Transform/光源同步。
+     *
+     * ⚠️ 不要在这里限频(曾经试过 33ms)。实测 CPU 才 3ms、GPU 1.9ms,
+     *    性能完全够;限频反而拖慢整机帧率到 31fps,得不偿失。
      */
     private val rootTransform: TransformComponent? =
         root.components[TransformComponent::class.java]
     private var lastScale = -1f
-    private var lastAnimMs = 0L
     // 点光源是否存在,只在构造时查一次(原来每帧都查,是性能热点)
     private val hasLight = root.components[PointLightComponent::class.java] != null
     private var lastLight = -1f
 
     fun animate() {
-        // 限频到 ~30fps:呼吸动画不需要 60fps
-        val nowMs = System.currentTimeMillis()
-        if (nowMs - lastAnimMs < 33) return
-        lastAnimMs = nowMs
-
         val t = (System.nanoTime() - startNanos) / 1_000_000_000.0
         val ft = t.toFloat()
         val s = (sin(ft * 1.8f) + 1f) / 2f
@@ -1635,8 +1637,7 @@ private class LightCluster(position: Vector3, var memory: Memory) {
             lastScale = sc
             rootTransform?.setScaleVector(Vector3(sc, sc, sc))
         }
-        // ⚡ 点光源强度也只在变化明显时才写:
-        // 原来每帧无条件写 light.intensity,会触发光源参数重算。
+        // 点光源强度也只在变化明显时才写
         val li = 1.8f + 0.6f * s
         if (kotlin.math.abs(li - lastLight) > 0.01f) {
             lastLight = li
