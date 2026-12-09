@@ -326,13 +326,33 @@ fun HomeStage() {
         }
     }
     // 唤出快捷面板(WindowContainer)
+    //
+    // ⚠️ 卡顿根因(2026-12-09 实测):
+    // 每次 openWindowContainer 都会**新建一个 SpatialStubActivity**,
+    // 而关闭只是让它离场、Activity 并不销毁。反复点长按/调试广播时,
+    // stub 会一路堆到十几个(实测 18 个),每次点击都要遍历这么多窗口,
+    // 于是"点起来越来越卡"。
+    //
+    // 修法:用一个状态标记"面板是否已开",
+    //   - 已开:直接忽略,不再重复 open;
+    //   - 未开:先 close 一次(清掉可能残留的实例)再 open。
+    // 这样无论点多少次,场景里最多只有一个 dock_window。
+    var dockShown by remember { mutableStateOf(false) }
     DockControl.debugShow = {
-        android.util.Log.i("liuguang", "open dock_window")
-        navigator.openWindowContainer("dock_window")
+        if (dockShown) {
+            android.util.Log.i("liuguang", "dock already shown, skip open")
+        } else {
+            dockShown = true
+            android.util.Log.i("liuguang", "open dock_window (single)")
+            // 先关一次:清掉之前可能残留的实例,避免叠加
+            runCatching { navigator.closeWindowContainer("dock_window") }
+            navigator.openWindowContainer("dock_window")
+        }
     }
 
     // ---- 三个快捷动作 ----
-    // 点击后先关掉工具条窗口,再打开目标窗口(关的是不同窗口,不会冲突)
+    // 点击后先关掉工具条窗口,再打开目标窗口(关的是不同窗口,不会冲突)。
+    // 同时把 dockShown 复位,这样下次长按还能正常唤出。
     DockControl.debugCreate = {
         CreateState.title.value = androidx.compose.ui.text.input.TextFieldValue("")
         CreateState.content.value = androidx.compose.ui.text.input.TextFieldValue("")
@@ -343,16 +363,19 @@ fun HomeStage() {
         CreateState.video.value = null
         CreateState.naming.value = false
         CreateState.renameTargetId.value = null
+        dockShown = false
         navigator.closeWindowContainer("dock_window")
         navigator.openWindowContainer("create_window")
     }
     DockControl.debugSettings = {
         android.util.Log.i("liuguang", "dock 设置 -> open settings_window")
+        dockShown = false
         navigator.closeWindowContainer("dock_window")
         navigator.openWindowContainer("settings_window")
     }
     DockControl.debugProfile = {
         android.util.Log.i("liuguang", "dock 我的 -> open me_window")
+        dockShown = false
         navigator.closeWindowContainer("dock_window")
         navigator.openWindowContainer("me_window")
     }
