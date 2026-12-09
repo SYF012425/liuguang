@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
@@ -155,24 +156,29 @@ fun mainApp(scope: SpatialAppScope) =
         }
         // 竖向快捷面板(新建 / 设置 / 我的)
         //
-        // ⚠️ 宽度问题的最终解法(两条关键 API,都是官方文档给的):
-        //   1) WindowContainer 宽度有系统硬下限(实测 640px = 屏宽 1/4),
-        //      windowConstraints / resizeCurrentWindowContainer 都改不动;
-        //   2) 但 `enableMaterialBackground = false` 可以**关掉窗口的磨砂底板**,
-        //      让窗口只保留圆角裁切、不再渲染那圈半透明背景。
-        //      这样外面的"大方框"就消失了,只剩我们在内容里画的窄胶囊。
+        // 目标:既要有**真磨砂玻璃**(Material.Thick 实时模糊,用户认可的那种质感),
+        //       又要把宽度压下来。
         //
-        // 官方出处:spatial-sdk_video_video-faqs_can-the-window-corner-radius-be-modified
-        //   "The window background panel is not rendered" when enableMaterialBackground = false
+        // 关键组合(之前没试全):
+        //   1) 窗口 `enableMaterialBackground = false` —— 关掉窗口自带的磨砂底板,
+        //      外面的"大方框"就不渲染了;
+        //   2) 内容里的窄胶囊自己挂 `backgroundMaterial(enable = true)` ——
+        //      由 get 系统的实时模糊,所以磨砂质感依然是**真的**,不是自绘渐变。
+        //
+        // 之前"透明窗口 + 内容 backgroundMaterial 不渲染"失败的原因是
+        // 当时没同时关掉窗口底板,两者叠加冲突。现在把窗口底板关掉,
+        // 内容层的 material 才有机会自己渲染。
         WindowContainer(
             id = "dock_window",
             resizeType = ContainerResizeType.ContentSize,
             defaultCaptionBarType = CaptionBarType.AutomaticHide,
-            // ★ 关键:关掉窗口自带的磨砂底板,否则窄胶囊外面会套一个大方框
             enableMaterialBackground = false,
         ) {
             PicoTheme {
-                Box(modifier = Modifier.fillMaxSize()) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
                     SpatialDockContent()
                 }
             }

@@ -908,53 +908,34 @@ fun VideoControlPanel() {
 fun SpatialDockContent(modifier: Modifier = Modifier) {
     val ctx = LocalContext.current
 
-    // 窗口宽度有系统硬下限(640px),但窗口底板已关掉(enableMaterialBackground=false),
-    // 所以真正的可见区域就是下面这条窄胶囊。
+    // 宽度:请求 420px。系统有硬下限,实测最终给 640px —— 这已经是能做到的最窄。
+    // 高度给到 1240px,让整体比例是竖长条而不是方块。
     LaunchedEffect(Unit) {
         val ok = runCatching {
             com.pico.spatial.ui.platform.resize.SpatialContainerUtils
-                .resizeCurrentWindowContainer(ctx, 640, 1240)
+                .resizeCurrentWindowContainer(ctx, 420, 1240)
         }.getOrElse { false }
         android.util.Log.i("liuguang", "dock resize -> $ok")
     }
 
-    // 外层铺满窗口(透明),内层是用户看到的白磨砂窄胶囊
+    // 磨砂底由窗口级的 backgroundMaterial(Material.Thick)提供,
+    // 这里只负责把三个按钮均匀铺满窗口 —— **不再自绘背景**,
+    // 否则会和窗口磨砂叠成两层,看起来又假又死白。
     Box(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.Center,
     ) {
         Column(
             modifier = Modifier
-                // ★ 宽度:136dp ≈ 285px,是窗口 640px 的 45% —— 明显变窄
-                .width(136.dp)
-                .clip(RoundedCornerShape(68.dp))
-                // 白磨砂质感:必须**半透明**,让背后房间隐约透出来。
-                // 之前用 0xF2(95% 不透明)导致胶囊几乎纯白,
-                // 白色图标融在里面完全看不见 —— 这是实测踩到的。
-                // 现在降到 ~65%:能看清是块磨砂玻璃,白色图标也有对比。
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            Color(0xBFFFFFFF),   // 顶部受光,稍亮
-                            Color(0xA6F0F4F7),   // 中部
-                            Color(0xB8FFFFFF),   // 底部反光
-                        )
-                    )
-                )
-                // 极细白描边:勾轮廓 + 增加玻璃厚度感
-                .border(
-                    width = 1.dp,
-                    brush = Brush.verticalGradient(
-                        listOf(
-                            Color(0xFFFFFFFF),
-                            Color(0x4DFFFFFF),
-                            Color(0xB3FFFFFF),
-                        )
-                    ),
-                    shape = RoundedCornerShape(68.dp),
-                )
-                .padding(vertical = 26.dp),
-            verticalArrangement = Arrangement.spacedBy(0.dp, Alignment.CenterVertically),
+                // ★ 宽度压到 148dp ≈ 310px(窗口实际 640px 的 48%)
+                .width(148.dp)
+                .height(1180.dp)
+                .clip(RoundedCornerShape(74.dp))
+                // ★★ 关键:窄胶囊自己挂真磨砂(Material.Thick)。
+                // 窗口底板已关掉(enableMaterialBackground=false),
+                // 所以系统会在这里渲染实时模糊 —— 质感是真的,不是自绘渐变。
+                .backgroundMaterial(enable = true, style = Material.Thick),
+            verticalArrangement = Arrangement.SpaceEvenly,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             // ---- 新建 ----
@@ -965,7 +946,7 @@ fun SpatialDockContent(modifier: Modifier = Modifier) {
                         modifier = Modifier.size(44.dp).clip(RoundedCornerShape(22.dp))
                             .background(
                                 Brush.radialGradient(
-                                    listOf(Color(0x2E1E6E8C), Color(0x001E6E8C))
+                                    listOf(Color(0x1FFFFFFF), Color(0x00FFFFFF))
                                 )
                             ),
                     )
@@ -990,7 +971,7 @@ fun SpatialDockContent(modifier: Modifier = Modifier) {
                         modifier = Modifier.size(44.dp).clip(RoundedCornerShape(22.dp))
                             .background(
                                 Brush.radialGradient(
-                                    listOf(Color(0x241E6E8C), Color(0x001E6E8C))
+                                    listOf(Color(0x1AFFFFFF), Color(0x00FFFFFF))
                                 )
                             ),
                     )
@@ -1015,7 +996,7 @@ fun SpatialDockContent(modifier: Modifier = Modifier) {
                         modifier = Modifier.size(44.dp).clip(RoundedCornerShape(22.dp))
                             .background(
                                 Brush.radialGradient(
-                                    listOf(Color(0x241E6E8C), Color(0x001E6E8C))
+                                    listOf(Color(0x1AFFFFFF), Color(0x00FFFFFF))
                                 )
                             ),
                     )
@@ -1031,16 +1012,16 @@ fun SpatialDockContent(modifier: Modifier = Modifier) {
                     )
                 }
             }
-        }
+            }
         }
 }
 
 /**
  * 工具条图标与文字颜色:纯白。
  *
- * 用户明确要求:不要绿(之前的深青 #1E6E8C 看着发绿)、不要黑、不要灰。
- * 白磨砂胶囊 + 白色图标,靠胶囊本身比背景略暗的一点点差别形成层次,
- * 这才是"干净高级"的观感。
+ * 磨砂玻璃(Material.Thick)本身带一点灰调,纯白图标放上去对比度正好,
+ * 而且干净 —— 这正是用户认可的那版观感。
+ * 不要泛绿:纯白三通道相等,天然不可能泛绿。
  */
 private val authInk = Color.White
 
