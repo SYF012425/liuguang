@@ -1126,9 +1126,9 @@ fun ProfileWindowContent() {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(text = "我的", fontSize = 34.sp, color = Color.White)
+            Text(text = "我的", fontSize = 34.sp, color = profileInk)
             Button(onClick = { nav.closeWindowContainer() }) {
-                Text(text = "✕", fontSize = 24.sp, color = Color.White)
+                Text(text = "✕", fontSize = 24.sp, color = profileInk)
             }
         }
         Spacer(modifier = Modifier.height(22.dp))
@@ -1142,24 +1142,24 @@ fun ProfileWindowContent() {
                 modifier = Modifier
                     .size(72.dp)
                     .clip(RoundedCornerShape(36.dp))
-                    .background(Color(0x33FFFFFF)),
+                    .background(Color(0x1F000000)),
                 contentAlignment = Alignment.Center,
             ) {
                 Box(
                     modifier = Modifier
                         .size(32.dp)
                         .clip(RoundedCornerShape(16.dp))
-                        .background(Color.White),
+                        .background(profileInk),
                 )
             }
             Spacer(modifier = Modifier.width(18.dp))
             Column {
-                Text(text = me ?: "未登录", fontSize = 26.sp, color = Color.White)
+                Text(text = me ?: "未登录", fontSize = 26.sp, color = profileInk)
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = "浮游城 · 留光",
                     fontSize = 14.sp,
-                    color = Color.White.copy(alpha = 0.66f),
+                    color = profileInkDim,
                 )
             }
         }
@@ -1178,7 +1178,7 @@ fun ProfileWindowContent() {
                 Text(
                     text = "长按空间空白处 → 新建,就能留下第一团光",
                     fontSize = 14.sp,
-                    color = Color.White.copy(alpha = 0.5f),
+                    color = profileInkDim,
                 )
             } else {
                 // 只列最近 5 条,避免窗口太长
@@ -1191,12 +1191,12 @@ fun ProfileWindowContent() {
                         Text(
                             text = m.name.ifEmpty { m.title.ifEmpty { "未命名光团" } },
                             fontSize = 16.sp,
-                            color = Color.White.copy(alpha = 0.9f),
+                            color = profileInk,
                         )
                         Text(
                             text = m.displayTime(),
                             fontSize = 13.sp,
-                            color = Color.White.copy(alpha = 0.55f),
+                            color = profileInkDim,
                         )
                     }
                     Spacer(modifier = Modifier.height(8.dp))
@@ -1218,11 +1218,26 @@ fun ProfileWindowContent() {
             Text(
                 text = "待开发 · 需要服务器与空间锚点共享",
                 fontSize = 14.sp,
-                color = Color.White.copy(alpha = 0.45f),
+                color = profileInkDim,
             )
         }
     }
 }
+
+/**
+ * 「我的」页的文字色。
+ *
+ * ⚠️ 必须用**深色**,不能用白色。
+ * 这个窗口的底是磨砂玻璃(Material.Thick,浅色乳白),
+ * 之前全用 Color.White,白字压在白磨砂上明度几乎一样,
+ * 实测截图里"我的光团/地图光团/用户名"全都糊成一片看不清(用户反馈过)。
+ *
+ * #1F2A33 是深墨蓝灰(明度约 15%),和浅磨砂底拉开足够对比,
+ * 且三通道接近(R31 G42 B51),**不会泛绿**。
+ */
+private val profileInk = Color(0xFF1F2A33)
+/** 次要文字:比主色淡,但仍比白字清楚得多 */
+private val profileInkDim = Color(0x991F2A33)
 
 /**
  * 「我的」页里的一个分区卡片。
@@ -1243,7 +1258,8 @@ private fun ProfileSection(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
-            .background(Color(0x14FFFFFF))
+            // 卡片底:浅磨砂底上用极淡的黑色,形成"比背景稍暗一点"的分区感
+            .background(Color(0x0F000000))
             .padding(horizontal = 18.dp, vertical = 16.dp),
     ) {
         Row(
@@ -1254,7 +1270,7 @@ private fun ProfileSection(
             Text(
                 text = title,
                 fontSize = 19.sp,
-                color = Color.White.copy(alpha = 0.92f * dim),
+                color = profileInk.copy(alpha = dim),
             )
             Text(
                 text = when {
@@ -1263,15 +1279,15 @@ private fun ProfileSection(
                     else -> ""
                 },
                 fontSize = 14.sp,
-                color = if (comingSoon) Color(0xFFFFC97A).copy(alpha = 0.8f)
-                else Color.White.copy(alpha = 0.5f),
+                // 待开发用琥珀色提醒,但压暗到能看清的深色(浅底上亮橙会糊)
+                color = if (comingSoon) Color(0xB3864D00) else profileInkDim,
             )
         }
         Spacer(modifier = Modifier.height(4.dp))
         Text(
             text = subtitle,
             fontSize = 13.sp,
-            color = Color.White.copy(alpha = 0.5f * dim),
+            color = profileInkDim.copy(alpha = 0.85f * dim),
         )
         Spacer(modifier = Modifier.height(12.dp))
         content()
