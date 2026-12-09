@@ -1,0 +1,123 @@
+package com.liuguang.space.platform
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.Bundle
+import androidx.activity.result.contract.ActivityResultContracts
+import com.pico.spatial.ui.platform.stub.SpatialLaunchActivity
+
+class LaunchActivity : SpatialLaunchActivity() {
+
+    private val pickPhoto = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            PhotoPicker.selectedUri = uri
+            PhotoPicker.version++
+        }
+    }
+
+    /**
+     * 调试专用:通过 ADB 广播触发「进入空间」确认。
+     *
+     * 为什么需要:模拟器的 `input tap` 驱动不了空间射线交互(官方明确),
+     * 导致确认页在这台机器上完全无法用鼠标点过,开发时被彻底卡死。
+     * 这条通道只用于本机调试,不改变产品逻辑 —— 真机上仍然是点按钮或捏合。
+     *
+     * 用法:`adb shell am broadcast -a com.liuguang.DEBUG_CONFIRM`
+     */
+    private val debugReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                "com.liuguang.DEBUG_CONFIRM" -> {
+                    android.util.Log.i("liuguang", "DEBUG_CONFIRM broadcast received")
+                    com.liuguang.space.content.IntroControl.confirm?.invoke()
+                }
+                "com.liuguang.DEBUG_DOCK" -> {
+                    // 调试专用:直接弹出竖向胶囊工具条(不依赖空间手势),
+                    // 用于本机验证工具条的视觉/动画效果。真机上仍走长按空白处。
+                    android.util.Log.i("liuguang", "DEBUG_DOCK broadcast received")
+                    com.liuguang.space.content.DockControl.debugShow?.invoke()
+                }
+                "com.liuguang.DEBUG_LOGIN" -> {
+                    // 调试专用:跳过开场并直接弹登录窗口。
+                    // 模拟器点不到 LINK 面板按钮时用这个进入登录流程。
+                    android.util.Log.i("liuguang", "DEBUG_LOGIN broadcast received")
+                    com.liuguang.space.content.IntroControl.loginInstead?.invoke()
+                }
+                "com.liuguang.DEBUG_ENTER" -> {
+                    // 调试专用:直接把当前用户置为已登录,跳过认证进主场景
+                    android.util.Log.i("liuguang", "DEBUG_ENTER broadcast received")
+                    com.liuguang.space.content.AuthState.currentUser.value =
+                        com.liuguang.space.content.AuthState.currentUser.value ?: "__debug__"
+                    com.liuguang.space.content.IntroControl.confirm?.invoke()
+                }
+            }
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // 把启动函数暴露给全局,新建窗口点"照片"时调用
+        PhotoPickerLauncher.launch = { pickPhoto.launch("image/*") }
+        registerReceiver(
+            debugReceiver,
+            IntentFilter("com.liuguang.DEBUG_CONFIRM"),
+            Context.RECEIVER_EXPORTED,
+        )
+        registerReceiver(
+            debugReceiver,
+            IntentFilter("com.liuguang.DEBUG_DOCK"),
+            Context.RECEIVER_EXPORTED,
+        )
+        registerReceiver(
+            debugReceiver,
+            IntentFilter("com.liuguang.DEBUG_LOGIN"),
+            Context.RECEIVER_EXPORTED,
+        )
+        registerReceiver(
+            debugReceiver,
+            IntentFilter("com.liuguang.DEBUG_ENTER"),
+            Context.RECEIVER_EXPORTED,
+        )
+    }
+
+    /**
+     * 键盘应急出口(仅确认页生效)。
+     *
+     * ⚠️ 关键修复:`IntroControl.emergencyConfirm()` 以前写好了但**没有任何地方调用**,
+     * 于是按 Enter 走的是系统返回键 → 直接退出应用,看起来就像"卡死/闪退"。
+     * 这里在 Activity 层拦截,并且**只在自己消费掉按键时才 return true**,
+     * 不在确认页时保持原行为,不影响登录框等其它按键输入。
+     */
+    override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent?): Boolean {
+        if (com.liuguang.space.content.IntroControl.emergencyConfirm(keyCode)) {
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onBackPressed() {
+        // 确认页时返回键 = 进入空间,而不是退出应用
+        if (com.liuguang.space.content.IntroControl.emergencyConfirm(
+                android.view.KeyEvent.KEYCODE_BACK,
+            )
+        ) {
+            return
+        }
+        @Suppress("DEPRECATION")
+        super.onBackPressed()
+    }
+
+    override fun onDestroy() {
+        runCatching { unregisterReceiver(debugReceiver) }
+        super.onDestroy()
+    }
+}
+
+/**
+ * 全局启动照片选择的入口(LaunchActivity 在 onCreate 时注入)
+ */
+object PhotoPickerLauncher {
+    var launch: (() -> Unit)? = null
+}

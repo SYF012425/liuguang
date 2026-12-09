@@ -1,0 +1,1132 @@
+package com.liuguang.space.content
+
+import android.content.Context
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.pico.spatial.core.ecs.Entity
+import com.pico.spatial.core.ecs.CollisionComponent
+import com.pico.spatial.core.ecs.InteractableComponent
+import com.pico.spatial.core.ecs.LoadType
+import com.pico.spatial.core.ecs.LookAtComponent
+import com.pico.spatial.core.ecs.ModelComponent
+import com.pico.spatial.core.ecs.TransformComponent
+import com.pico.spatial.core.ecs.audio.AudioPlayerController
+import com.pico.spatial.core.ecs.resource.AudioResource
+import com.pico.spatial.core.ecs.resource.BlendingMode
+import com.pico.spatial.core.ecs.resource.MaterialCullingMode
+import com.pico.spatial.core.ecs.resource.MeshResource
+import com.pico.spatial.core.ecs.resource.PhysicsMaterialResource
+import com.pico.spatial.core.ecs.resource.ShapeResource
+import com.pico.spatial.core.ecs.resource.TextureResource
+import com.pico.spatial.core.ecs.resource.UnlitMaterial
+import com.pico.spatial.core.math.Color4
+import com.pico.spatial.core.math.Vector3
+import com.pico.spatial.ui.design.Button
+import com.pico.spatial.ui.design.Switch
+import com.pico.spatial.ui.design.Text
+import com.pico.spatial.tracking.hmd.HMDTrackingProvider
+import com.pico.spatial.ui.platform.containers.LocalSpatialNavigator
+import kotlinx.coroutines.delay
+
+// ============================================================================
+// 「留光」开场动画 —— 致敬《刀剑神域》LINK START
+// 时间轴(秒):
+//   0.00  黑幕罩住,世界进入纯黑
+//   0.55  隧道呼啸声起,光之环开始在黑暗中一个接一个冲向镜头(相机从环心穿过)
+//   3.05  最后一个环掠过,黑幕散去,真实房间"亮起来"
+//   3.00  中心白光一闪,把视线引到光团要出现的位置
+//   3.55  5 颗光团依次从黑暗中飞入、过冲、落位、点亮(每颗间隔 0.17s)
+//   3.90  神经链路 → LINK 通路 → 空间锚定 → 记忆索引,四行逐行点亮
+//   5.35  HUD 打出 LINK START / 留光
+//   8.20  开场结束,主场景可交互
+//
+// 关键设计:隧道全程必须在全黑里进行。
+//   把黑幕提前散去、让光环叠在明亮房间上,会直接过曝成一团白 —— 这是踩过的坑。
+// 音效:呼啸 + 五声音阶落地音 + LINK 和弦,全部用 make_intro_sfx.py 合成
+// ============================================================================
+
+internal const val INTRO_TOTAL = 8.2f
+
+// 调试用时间缩放:1.0 = 正常;临时改小可让开场变慢,方便逐帧截图
+internal const val INTRO_SPEED = 1.0f
+
+// 开场偏好:首次启动一定播放;之后由设置里的开关决定
+internal object IntroPrefs {
+    private const val FILE = "liuguang_prefs"
+
+    /**
+     * 本次**进程**是否已经播过开场。
+     *
+     * ⚠️ 这是"返回后点不动"的真正根因修复。
+     * 之前 shouldPlay 只看持久化开关(默认 true),于是 Activity 每次重建
+     * (切后台被系统回收、回桌面再回来)都会重播一遍开场;
+     * 而开场期间 pointerInput 会吞掉所有点击、并把背景碰撞面推到 30 米外,
+     * 于是用户看到的就是"回来了,但整屏点不动"。
+     *
+     * 修复要点:这个标记必须是**进程级内存变量**,不能持久化 ——
+     * 持久化会导致应用彻底重启也不再播开场,与"首次启动播放"的产品需求冲突。
+     * 进程存活时(切后台/回桌面)不重播;进程被杀后重新启动才播。
+     */
+    @Volatile
+    private var playedThisProcess = false
+
+    private fun sp(c: Context) = c.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+
+    /** 本次启动是否播放开场 */
+    fun shouldPlay(c: Context): Boolean {
+        // 同一进程内播过就不再播(切后台回来不重播)
+        if (playedThisProcess) return false
+        val p = sp(c)
+        // 首次安装后的第一次启动:无条件播放
+        // 注意:这里只判断、不落盘。"已看过"必须等开场真正播完才写,
+        // 否则首播若中途崩溃/被杀,下次启动就再也不会自动播放了。
+        val firstTime = !p.getBoolean("intro_seen", false)
+        val enabled = firstTime || p.getBoolean("intro_enabled", true)
+        if (enabled) playedThisProcess = true
+        return enabled
+    }
+
+    /** 立即重播时调用:允许再播一次 */
+    fun allowReplay() {
+        playedThisProcess = false
+    }
+
+    /** 开场真正播完(或用户点了跳过)后才记录"已经看过" */
+    fun markSeen(c: Context) {
+        sp(c).edit().putBoolean("intro_seen", true).apply()
+    }
+
+    fun isEnabled(c: Context): Boolean = sp(c).getBoolean("intro_enabled", true)
+
+    fun setEnabled(c: Context, v: Boolean) {
+        sp(c).edit().putBoolean("intro_enabled", v).apply()
+    }
+}
+
+// 开场状态(驱动 HUD 重组)
+internal object IntroState {
+    val active = mutableStateOf(false)
+    val stage = mutableStateOf(0)      // 已亮起的 HUD 行数
+    val titleOn = mutableStateOf(false) // 是否亮出 LINK START
+    val skip = mutableStateOf(false)   // 用户点了跳过
+    /**
+     * 演出已经播完、停在 LINK START 画面上等用户亲手确认。
+     * 这里**不会自动关闭** —— 必须由使用者点「进入」才进主场景。
+     */
+    val awaitingConfirm = mutableStateOf(false)
+
+    /**
+     * 强制回到干净状态。
+     *
+     * ⚠️ 这是「返回主界面后卡死」的根因修复。
+     * 这组状态是 object 单例,生命周期比 Compose 组合长;
+     * 退出主界面时如果 active/awaitingConfirm 还停在 true,
+     * 下次回到主界面 `pointerInput` 会把**所有点击继续吞掉** ——
+     * 表现为整屏点不动、完全像卡死。
+     *
+     * 任何"离开主界面/重建场景"的路径都必须调它。
+     */
+    fun reset() {
+        active.value = false
+        stage.value = 0
+        titleOn.value = false
+        skip.value = false
+        awaitingConfirm.value = false
+    }
+}
+
+// 设置窗口里的"立即重播"入口(由 HomeStage 注入)
+internal object IntroControl {
+    var replay: (() -> Unit)? = null
+    /** 「进入空间」按钮:由 HomeStage 注入,只有人点了才会进主场景 */
+    var confirm: (() -> Unit)? = null
+    /** 未登录时「登录」按钮:收掉开场并弹出登录窗口 */
+    var loginInstead: (() -> Unit)? = null
+
+    /**
+     * 应急出口:键盘 Enter / 空格 / 方向键中键 / 返回 键也能通过确认页。
+     *
+     * 为什么需要:模拟器的 input tap 驱动不了空间射线交互(官方明确),真机上也可能射线打空。
+     * 键盘事件走普通 Android KeyEvent 通道,不受空间交互限制,是可靠的应急出口。
+     * 只在"等待确认"时拦截,不影响其它时候的按键。
+     *
+     * @return true 表示该按键已被消费
+     */
+    fun emergencyConfirm(keyCode: Int): Boolean {
+        if (!IntroState.awaitingConfirm.value) return false
+        val ok = keyCode == android.view.KeyEvent.KEYCODE_ENTER ||
+            keyCode == android.view.KeyEvent.KEYCODE_SPACE ||
+            keyCode == android.view.KeyEvent.KEYCODE_DPAD_CENTER ||
+            keyCode == android.view.KeyEvent.KEYCODE_BACK
+        if (!ok) return false
+        android.util.Log.i("liuguang", "intro confirm via KEY code=$keyCode")
+        confirm?.invoke()
+        return true
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3D 特效:黑幕 / 光之隧道(速度线) / 中心闪光
+// ---------------------------------------------------------------------------
+internal class IntroFx(private val add: (Entity) -> Unit) {
+    private var veil: Entity? = null
+    private var veilMat: UnlitMaterial? = null
+
+    // 隧道的光环:每个环沿 z 轴从远处冲向相机,相机从环心穿过
+    private val rings = mutableListOf<Entity>()
+    private val ringMats = mutableListOf<UnlitMaterial>()
+    // 每个环的静态属性:相位偏移、基础半径、偏心量
+    private val phases = FloatArray(RING_COUNT)
+    private val radii = FloatArray(RING_COUNT)
+    private val angles = FloatArray(RING_COUNT)
+
+    private var core: Entity? = null
+    private var coreMat: UnlitMaterial? = null
+    private var started = false
+    // 光环贴图(中空柔光圆环),由 make_ring_texture.py 生成
+    private var ringTex: TextureResource? = null
+
+    // 相机眼高(由 IntroDirector 每帧写入;拿不到 HMD 时保持 1.5)
+    var eyeY: Float = 1.5f
+
+    companion object {
+        private const val RING_COUNT = 22
+        private const val Z_FAR = -8.0f      // 最远起点:在黑幕里从深处浮现
+        private const val Z_OVERSHOOT = 0.6f // 越过相机;环是中空的,穿过去只在边缘掠过
+    }
+
+    fun start() {
+        if (started) return
+        started = true
+
+        // ---- 黑幕:黑色大球从内部包住视野 ----
+        try {
+            val mat = UnlitMaterial.create().apply {
+                setBaseColor(Color4(0f, 0f, 0f, 1f))
+                setBlendingMode(BlendingMode.TRANSPARENT)
+                setOpacity(1f)
+                setDepthTest(false)
+                setDepthWrite(false)
+                setCullingMode(MaterialCullingMode.NONE) // 内壁也要渲染
+            }
+            val mesh = MeshResource.createSphere(5.0f)
+            val e = Entity().apply {
+                setName("intro_veil")
+                components.set(ModelComponent(mesh, mat))
+                components[TransformComponent::class.java]?.setPosition(Vector3(0f, 0.4f, -0.4f))
+            }
+            add(e)
+            veil = e
+            veilMat = mat
+        } catch (t: Throwable) {
+            android.util.Log.e("liuguang", "intro veil failed: ${t.message}")
+        }
+
+        // ---- 光环贴图(一次性加载) ----
+        try {
+            ringTex = TextureResource.load("textures/ring.png", LoadType.FROM_ASSETS)
+            android.util.Log.i("liuguang", "intro ring texture ready")
+        } catch (t: Throwable) {
+            android.util.Log.e("liuguang", "intro ring texture failed: ${t.message}")
+        }
+
+        // ---- 光之隧道的环 ----
+        // 为什么用「贴图中空圆环」而不是几何体:
+        //   1) createTorus 实测形状不对,会被压成沙漏;
+        //   2) 圆柱躺平后从隧道里看只能看到端面 = 圆盘,且实心会挡视线;
+        //   3) 正方形平面贴一张中空圆环贴图,正面轮廓永远是正确的圆,
+        //      还自带柔光晕,ADD 叠加在纯黑上效果最好。
+        val rng = java.util.Random(20261207L)
+        repeat(RING_COUNT) { i ->
+            phases[i] = i.toFloat() / RING_COUNT + (rng.nextFloat() - 0.5f) * 0.012f
+            // 每个环的半径和轻微的偏心,避免看起来像印刷的标准同心圆
+            radii[i] = 0.72f + rng.nextFloat() * 0.42f
+            angles[i] = rng.nextFloat() * 0.35f  // 偏心偏移量
+            try {
+                // 正方形平面 + 中空圆环贴图(理由见上面注释)
+                val mesh = MeshResource.createPlane(1.0f, 1.0f, 0f)
+                val mat = UnlitMaterial.create().apply {
+                    setBaseColor(Color4(0.82f, 0.96f, 1f, 1f))
+                    setBlendingMode(BlendingMode.ADD)
+                    setOpacity(0f)
+                    setDepthTest(false)
+                    setDepthWrite(false)
+                    ringTex?.let { setBaseColorTexture(it) }
+                }
+                val e = Entity().apply {
+                    setName("intro_ring_$i")
+                    components.set(ModelComponent(mesh, mat))
+                    components[TransformComponent::class.java]?.setPosition(Vector3(0f, eyeY, Z_FAR))
+                    // 面板法线始终对准观察者,保证从隧道里看到的是正圆而不是侧躺的椭圆
+                    components.set(LookAtComponent().apply { setViewerAsTarget() })
+                    enabled = false
+                }
+                add(e)
+                rings += e
+                ringMats += mat
+            } catch (t: Throwable) {
+                android.util.Log.e("liuguang", "intro ring $i failed: ${t.message}")
+            }
+        }
+
+        // ---- 中心闪光 ----
+        try {
+            val mat = UnlitMaterial.create().apply {
+                setBaseColor(Color4.WHITE)
+                setBlendingMode(BlendingMode.ADD)
+                setOpacity(0f)
+                setDepthTest(false)
+                setDepthWrite(false)
+            }
+            val mesh = MeshResource.createSphere(0.4f)
+            val e = Entity().apply {
+                setName("intro_core")
+                components.set(ModelComponent(mesh, mat))
+                components[TransformComponent::class.java]?.setPosition(Vector3(0f, 1.5f, -1.6f))
+                enabled = false
+            }
+            add(e)
+            core = e
+            coreMat = mat
+        } catch (t: Throwable) {
+            android.util.Log.e("liuguang", "intro core failed: ${t.message}")
+        }
+    }
+
+    fun update(t: Float) {
+        // ---- 黑幕 ----
+        // 关键设计:隧道全程都在全黑里进行(这才是 SAO 那种穿梭感)。
+        //   0.00 ~ 3.05 全黑:只有光环在黑暗中冲向镜头
+        //   3.05 ~ 3.85 散去:光环冲过去的那一刻,真实房间"亮起来"
+        // 之前让黑幕在 1.0s 就散去,光环叠加在明亮房间上直接过曝成一团白 —— 这是根因。
+        val veilA = when {
+            t < 3.05f -> 1f
+            t < 3.85f -> 1f - (t - 3.05f) / 0.8f
+            else -> 0f
+        }.coerceIn(0f, 1f)
+        veilMat?.setOpacity(veilA)
+        // 淡到接近 0 必须彻底关掉:半透明黑球壳会留下可见的球形残影
+        veil?.enabled = veilA > 0.02f
+
+        // ---- 环穿梭:0.55s ~ 3.2s,全程藏在黑幕后面 ----
+        val rushOn = t >= 0.55f && t < 3.2f
+        if (!rushOn) {
+            rings.forEach { it.enabled = false }
+        } else {
+            // 整体加速:开头慢、后面越来越快,像"加速冲进隧道"
+            val k = ((t - 0.55f) / 2.65f).coerceIn(0f, 1f)
+            val speed = k * k * 0.70f + k * 0.30f
+            val boot = ((t - 0.55f) / 0.45f).coerceIn(0f, 1f)
+            rings.forEachIndexed { i, e ->
+                val p = ((speed + phases[i]) % 1.0f)
+                val z = Z_FAR + p * (Z_OVERSHOOT - Z_FAR)
+                // 胀大克制:太大会占满视野
+                val grow = 1.0f + p * 0.30f
+                val drift = angles[i] * (p * p) * 0.9f
+                e.enabled = true
+                val tr = e.components[TransformComponent::class.java]
+                // 环心必须落在相机眼高上,否则环从脚下掠过、画面里只看得到下半个环
+                tr?.setPosition(Vector3(drift, eyeY + drift * 0.35f, z))
+                tr?.setScaleVector(Vector3(radii[i] * grow, radii[i] * grow, 1f))
+                // 在纯黑里:远处从黑中浮现,掠过镜头前快速淡出
+                val farFade = ((p - 0.03f) / 0.22f).coerceIn(0f, 1f)
+                val nearFade = ((1.0f - p) / 0.30f).coerceIn(0f, 1f)
+                ringMats.getOrNull(i)?.setOpacity(farFade * nearFade * boot * 0.85f)
+            }
+        }
+
+        // ---- 中心闪光:3.0 ~ 3.5s,和黑幕散去同时,把视线引到光团要出现的位置 ----
+        val ct = ((t - 3.0f) / 0.5f)
+        val c = core
+        if (c != null && ct in 0f..1f) {
+            c.enabled = true
+            val s = 0.3f + ct * 1.9f
+            c.components[TransformComponent::class.java]?.setScaleVector(Vector3(s, s, s))
+            coreMat?.setOpacity((1f - ct) * 0.32f)
+        } else {
+            c?.enabled = false
+        }
+    }
+
+    fun stop() {
+        veil?.destroy()
+        veil = null
+        veilMat = null
+        rings.forEach { it.destroy() }
+        rings.clear()
+        ringMats.clear()
+        core?.destroy()
+        core = null
+        coreMat = null
+        started = false
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 开场导演:统一驱动 3D 特效 + 光团飞入 + HUD + 音效
+// ---------------------------------------------------------------------------
+internal class IntroDirector(private val context: Context) {
+    private var attached = false
+    private var scene: LightClusterScene? = null
+    private var fx: IntroFx? = null
+    private var hud: Entity? = null
+    // 「进入空间」按钮的隐形碰撞盒(不挂 Model,不参与渲染,只给射线一个可命中的目标)
+    private var confirmHitBox: Entity? = null
+    // 视野兜底碰撞面:保证开场期间射线永远不会打空(面板本身没有碰撞体)
+    private var rayCatcher: Entity? = null
+    // 用于读取相机(眼睛)的真实世界坐标,让隧道轴对齐视线
+    private var hmd: HMDTrackingProvider? = null
+
+    // ---- 音效 ----
+    private var audioEntity: Entity? = null
+    private var sndRush: AudioResource? = null
+    private var sndLink: AudioResource? = null
+    private val sndChimes = arrayOfNulls<AudioResource>(5)
+    private val liveControllers = mutableListOf<AudioPlayerController>()
+    private var cueIndex = 0
+
+    // 音效时间点(秒)。原则:不同音源绝不落在同一时刻,否则会糊成一团。
+    //   0.55 呼啸(与速度线同时) → 3.90/4.15/4.55/5.05 HUD 四行 →
+    //   5.30..5.98 五颗光团 → 6.20 LINK START 和弦
+    private val cueTimes = floatArrayOf(
+        0.55f,   // rush(隧道呼啸)
+        3.90f,   // chime 1
+        4.15f,   // chime 2
+        4.55f,   // chime 3
+        5.05f,   // chime 4
+        5.30f,   // chime 5
+        5.47f,   // chime 1
+        5.64f,   // chime 2
+        5.81f,   // chime 3
+        5.98f,   // chime 4
+        6.20f,   // link 和弦
+    )
+    private val cueKinds = intArrayOf(
+        0,
+        1, 2, 3, 4, 5,
+        1, 2, 3, 4,
+        6,
+    )
+
+    var active = false
+        private set
+
+    /** 开场已持续多久(毫秒)。给 HomeStage 的卡死看门狗用。 */
+    fun activeForMs(nowMs: Long): Long {
+        if (!active || t0 <= 0L) return 0L
+        val startMs = t0 / 1_000_000L          // t0 存的是 nanoTime(AudioPlayer 也是纳秒口径)
+        return (nowMs - startMs).coerceAtLeast(0L)
+    }
+
+    private var t0 = 0L
+
+    fun attach(
+        add: (Entity) -> Unit,
+        scene: LightClusterScene,
+        hudPanel: Entity?,
+        hmdProvider: HMDTrackingProvider? = null,
+    ) {
+        if (attached) return
+        attached = true
+        this.scene = scene
+        this.hud = hudPanel
+        this.hmd = hmdProvider
+        android.util.Log.i("liuguang", "intro attach hud=${hudPanel != null}")
+        fx = IntroFx(add)
+        // 关键:AttachmentPanel 的实体默认不在场景图里,必须自己挂上去才会显示
+        hudPanel?.let { panel ->
+            val tr = panel.components[TransformComponent::class.java]
+            tr?.setPosition(Vector3(HUD_X, HUD_Y, HUD_Z))
+            tr?.setScaleVector(Vector3(HUD_SCALE, HUD_SCALE, HUD_SCALE))
+            // ⚠️ 这里故意**不给面板挂 CollisionComponent**。
+            // 实测给 AttachmentPanel 挂上碰撞体后,面板会直接不再渲染(整个 HUD 消失)。
+            // 所以「点面板=进入」改为在场景层按射线与面板平面的几何关系判断,见 isHudRayHit()。
+            panel.enabled = false
+            add(panel)
+        }
+        // ---- 开场期间的"视野兜底碰撞面" ----
+        //
+        // 为什么需要它:detectSpatialPointerEvent 只有在射线**命中实体**时才会回调。
+        // 开场 HUD 面板没有碰撞体(挂上就不渲染),所以用户对着面板捏合时射线直接打空,
+        // 事件根本不会产生 —— 这就是"真机上也可能点不动"的根因。
+        //
+        // 解法:在面板**后面**放一块足够大的隐形平面,保证射线永远有东西可命中。
+        // 它不参与渲染(没有 ModelComponent),只是一个"接住射线"的靶子。
+        // 位置略在 HUD 之后(z 更小),不会挡住按钮碰撞盒。
+        try {
+            val catcher = Entity().apply {
+                setName("intro_ray_catcher")
+                components.set(InteractableComponent())
+                components.set(
+                    CollisionComponent(
+                        collisionShape = listOf(
+                            ShapeResource.createBox(Vector3(8f, 6f, 0.04f)),
+                        ),
+                        physicsMaterial = PhysicsMaterialResource(),
+                    )
+                )
+                components[TransformComponent::class.java]?.setPosition(
+                    Vector3(HUD_X, HUD_Y, HUD_Z - 0.15f),
+                )
+                enabled = false
+            }
+            add(catcher)
+            rayCatcher = catcher
+            android.util.Log.i("liuguang", "intro ray catcher added (full view)")
+        } catch (t: Throwable) {
+            android.util.Log.e("liuguang", "intro ray catcher failed: ${t.message}")
+        }
+
+        // ---- 「进入空间」按钮的隐形碰撞盒 ----
+        // 面板本身不能挂碰撞体(会不渲染),但可以在同一位置单独放一个不可见的碰撞实体。
+        //
+        // ⚠️ 尺寸必须**只覆盖按钮**,不能覆盖整块面板:
+        // 这个盒子会挡住它后面的一切交互;做成整块面板大小,
+        // 任何点到面板的射线都会被它吃掉,导致"点哪都没反应"。
+        // 按钮在面板中心下方 0.175m,自身大小约 1.1m × 0.11m。
+        try {
+            val hitBox = Entity().apply {
+                setName("intro_confirm_hitbox")
+                components.set(InteractableComponent())
+                components.set(
+                    CollisionComponent(
+                        collisionShape = listOf(
+                            ShapeResource.createBox(
+                                Vector3(HUD_WORLD_W * 0.92f, 0.13f, 0.04f),
+                            ),
+                        ),
+                        physicsMaterial = PhysicsMaterialResource(),
+                    )
+                )
+                components[TransformComponent::class.java]?.setPosition(
+                    Vector3(HUD_X, HUD_Y - 0.175f, HUD_Z),
+                )
+                enabled = false
+            }
+            add(hitBox)
+            confirmHitBox = hitBox
+            android.util.Log.i("liuguang", "intro confirm hitbox added (button-sized)")
+        } catch (t: Throwable) {
+            android.util.Log.e("liuguang", "intro hitbox failed: ${t.message}")
+        }
+        initAudio(add)
+
+        if (IntroPrefs.shouldPlay(context)) begin()
+    }
+
+    /**
+     * 判断视线命中的实体是不是「开场 HUD 面板」。
+     *
+     * 为什么要这一层:面板里那个 Compose 按钮在 3D 里是贴图,
+     * 空间射线不一定能把它当成可点击控件命中 —— 实测点了没反应。
+     * 所以场景层直接判断"是否点在这个面板的范围里",作为可靠的后备通道。
+     */
+    fun isHudTarget(target: Entity?): Boolean {
+        val panel = hud ?: return false
+        val box = confirmHitBox
+        var cur = target
+        while (cur != null) {
+            if (cur == panel) return true
+            // 点击落在隐形碰撞盒上 = 明确点在「进入空间」按钮区域
+            if (box != null && cur == box) return true
+            cur = cur.getParent()
+        }
+        return false
+    }
+
+    /**
+     * 世界坐标点是否落在「进入空间」按钮上(纯几何判断,不依赖物理/碰撞体)。
+     *
+     * 用户要求:**只有点这个按钮才能进去,点面板别处不算**。
+     * 所以这里不用整个面板的矩形,而是只框住按钮那一块。
+     *
+     * 面板内纵向布局(470dp 高,上下内边距 28dp,内容区 414dp):
+     *   标题行 ~40 + 间距10 + 分割线 ~16 + 间距18 = 84
+     *   LINK START(62sp)~86 + 间距16 + 副标题(24sp)~33 + 间距16 + 提示(19sp)~26 = 177
+     *   间距26 + 按钮 72 = 98
+     *   → 按钮上沿 ≈ 84+177+26 = 287,中心 ≈ 287+36 = 323(相对内容区顶部)
+     *   内容区中心 = 207,所以按钮中心在面板中心下方 323-207 = 116dp
+     * 面板世界高 0.71m ↔ 470dp,换算 1dp ≈ 0.001511m
+     *   → 按钮中心偏移 = -116 × 0.001511 ≈ -0.175m,半高 = 36 × 0.001511 ≈ 0.054m
+     */
+    fun isConfirmButtonPoint(px: Float, py: Float, pz: Float): Boolean {
+        val panel = hud ?: return false
+        if (!panel.enabled) return false
+        // 面板正面朝向观察者,位于 z = HUD_Z。射线若打空会返回很远/很怪的坐标,
+        // 所以这里对 z 用"宽松区间":只要点在面板前后 ±0.6m 内就接受,
+        // 真正的筛选交给下面的矩形判定。
+        // (之前是 z < -0.10 就 return false,导致打空时永远进不去 —— 这是"卡住"的根因)
+        val z = pz - HUD_Z
+        if (z < -0.60f || z > 0.60f) return false
+
+        // 按钮比几何估算稍大一圈,容忍视线抖动和判定误差
+        val halfBtnW = HUD_WORLD_W * 0.48f
+        val btnCenterY = HUD_Y - 0.175f
+        val halfBtnH = 0.075f
+
+        val dx = kotlin.math.abs(px - HUD_X)
+        val dy = kotlin.math.abs(py - btnCenterY)
+        val hit = dx <= halfBtnW && dy <= halfBtnH
+        if (hit) {
+            android.util.Log.i("liuguang", "confirm geo hit dx=$dx dy=$dy z=$z")
+        }
+        return hit
+    }
+
+    /**
+     * 兜底通道:命中 HUD 面板任意位置也算确认。
+     *
+     * 理由:面板没有碰撞体,射线常常打空;而用户点"进入空间"时,
+     * 视线必然先落在这个面板上。宁可放宽,也不能让用户卡死在确认页出不去。
+     */
+    fun isAnyHudPoint(px: Float, py: Float, pz: Float): Boolean {
+        val panel = hud ?: return false
+        if (!panel.enabled) return false
+        val dx = kotlin.math.abs(px - HUD_X)
+        val dy = kotlin.math.abs(py - HUD_Y)
+        val dz = kotlin.math.abs(pz - HUD_Z)
+        return dx <= HUD_WORLD_W * 0.55f && dy <= HUD_WORLD_H * 0.55f && dz <= 0.60f
+    }
+
+    /**
+     * 最终兜底:用**屏幕坐标**判断是否点在「进入空间」按钮区域。
+     *
+     * 为什么需要:模拟器射线打空时 position3D 会返回几千米外的值(实测 x=1225,y=-3028),
+     * 上面三个 3D 通道全部失效。但 info.x/info.y 是 2D 屏幕坐标,任何情况下都有效。
+     *
+     * 判定区域:HUD 面板在视野中央偏下,按钮在面板内偏下位置。
+     * 用屏幕宽高的相对比例框一个"面板中心偏下"的矩形,足够宽容但不会太滥
+     * (只有点在这个区域才算,避免四处乱点都能进)。
+     */
+    fun isConfirmButtonScreenPoint(sx: Float, sy: Float): Boolean {
+        val panel = hud ?: return false
+        if (!panel.enabled) return false
+        // 屏幕坐标系原点在左上角。面板中心约在屏幕中心略偏下。
+        // 这里用一个相对宽泛的矩形:x ∈ [0.30, 0.70] 宽, y ∈ [0.45, 0.80] 高。
+        // (模拟器 2560x1440 / 真机比例不同,所以用比例而非绝对像素)
+        val nx = sx / SCREEN_W
+        val ny = sy / SCREEN_H
+        val hit = nx in 0.30f..0.70f && ny in 0.45f..0.80f
+        if (hit) {
+            android.util.Log.i("liuguang", "confirm 2D hit nx=$nx ny=$ny")
+        }
+        return hit
+    }
+
+    companion object {
+        // HUD 面板在空间中的落点与缩放。
+        // 面板按 dp 换算成米很小,必须放大;放在 1.85m 远、缩放 1.6,居中偏下。
+        const val HUD_X = 0f
+        const val HUD_Y = 1.35f
+        const val HUD_Z = -1.85f
+        const val HUD_SCALE = 1.6f
+        // 面板 820dp×470dp 放大后的近似世界尺寸(用于几何命中判定)
+        const val HUD_WORLD_W = 1.24f
+        const val HUD_WORLD_H = 0.71f
+        // 屏幕尺寸(模拟器 2560x1440;真机比例接近)。用比例归一化,不依赖具体分辨率。
+        const val SCREEN_W = 2560f
+        const val SCREEN_H = 1440f
+    }
+
+    private fun initAudio(add: (Entity) -> Unit) {
+        try {
+            val e = Entity().apply { setName("intro_audio") }
+            add(e)
+            audioEntity = e
+            sndRush = AudioResource.load(
+                "intro_rush", "asset://sounds/intro_rush.wav", LoadType.FROM_ASSETS,
+            )
+            sndLink = AudioResource.load(
+                "intro_link", "asset://sounds/intro_link.wav", LoadType.FROM_ASSETS,
+            )
+            for (i in 0 until 5) {
+                sndChimes[i] = AudioResource.load(
+                    "intro_chime_${i + 1}",
+                    "asset://sounds/intro_chime_${i + 1}.wav",
+                    LoadType.FROM_ASSETS,
+                )
+            }
+            android.util.Log.i("liuguang", "intro audio ready")
+        } catch (t: Throwable) {
+            android.util.Log.e("liuguang", "intro audio init failed: ${t.message}")
+        }
+    }
+
+    fun begin() {
+        if (active) return
+        active = true
+        t0 = System.nanoTime()
+        cueIndex = 0
+        IntroState.active.value = true
+        IntroState.stage.value = 0
+        IntroState.titleOn.value = false
+        IntroState.skip.value = false
+        IntroState.awaitingConfirm.value = false
+        hud?.enabled = true
+        fx?.start()
+        scene?.beginIntro()
+        // 演出期间不开放点击(避免误触),进入确认页才打开按钮碰撞盒。
+        // 但视野兜底面从开场就开着:它不接点击,只保证射线有目标可命中
+        // (否则射线打空,连"有没有点击"都收不到)。
+        confirmHitBox?.enabled = false
+        rayCatcher?.enabled = true
+    }
+
+    fun tick() {
+        if (!active) return
+        var elapsed = (System.nanoTime() - t0) / 1_000_000_000f
+        elapsed *= INTRO_SPEED
+        val forceEnd = IntroState.skip.value
+
+        // ---- 演出播完之后:停在 LINK START 画面上,等人来点 ----
+        // 关键:这里**不自动结束**。8.2 秒只负责把演出播完,
+        // 之后必须由使用者亲手点「进入」才真正进主场景。
+        if (IntroState.awaitingConfirm.value) {
+            // 时间冻结在结尾姿势:光团已就位、HUD 保持 LINK START
+            fx?.update(INTRO_TOTAL)
+            scene?.updateIntro(INTRO_TOTAL)
+            hud?.enabled = true
+            // 确认页:打开碰撞盒,让射线能命中「进入空间」按钮区域
+            confirmHitBox?.enabled = true
+            if (forceEnd) end()
+            return
+        }
+
+        val t = if (forceEnd) INTRO_TOTAL else elapsed
+        // 隧道轴对齐真实视线高度(模拟器 HMD 数据可能是 0,这时保留 1.5 的兜底)
+        hmd?.latestData?.hmdPose?.position?.y?.let { y ->
+            if (y > 0.2f && y < 3.0f) fx?.eyeY = y
+        }
+        fx?.update(t)
+        scene?.updateIntro(t)
+        updateHud(t)
+        playCues(t)
+        // HUD 面板:黑幕散去后再显示(否则被黑球挡住)
+        hud?.enabled = t >= 3.88f
+
+        if (forceEnd) {
+            end()
+            return
+        }
+        if (elapsed >= INTRO_TOTAL) {
+            // 演出结束,转入"等待确认"而不是直接收场
+            IntroState.awaitingConfirm.value = true
+            IntroState.titleOn.value = true
+            IntroState.stage.value = 4
+            hud?.enabled = true
+        }
+    }
+
+    /** 用户点了「进入」/「跳过」才走到这里。 */
+    fun confirm() {
+        if (!active) return
+        end()
+    }
+
+    private fun updateHud(t: Float) {
+        // HUD 在黑幕散尽(3.85s)后才登场,这样它不会被黑球挡住
+        val stage = when {
+            t >= 5.05f -> 4
+            t >= 4.55f -> 3
+            t >= 4.15f -> 2
+            t >= 3.90f -> 1
+            else -> 0
+        }
+        if (IntroState.stage.value != stage) IntroState.stage.value = stage
+        // LINK START 要在四行都点亮之后,并保持到开场结束(8.2s)
+        val titleOn = t >= 5.35f
+        if (IntroState.titleOn.value != titleOn) IntroState.titleOn.value = titleOn
+    }
+
+    private fun playCues(t: Float) {
+        val ent = audioEntity ?: return
+        while (cueIndex < cueTimes.size && t >= cueTimes[cueIndex]) {
+            val kind = cueKinds[cueIndex]
+            val res = when (kind) {
+                0 -> sndRush
+                6 -> sndLink
+                else -> sndChimes.getOrNull(kind - 1)
+            }
+            if (res != null) {
+                try {
+                    val c = ent.playAudio(res)
+                    c.setLoop(false)
+                    // 各音源响度已在生成时对齐,这里只做整体衰减,避免叠加爆音
+                    c.setVolume(if (kind == 0) 0.72f else if (kind == 6) 0.62f else 0.5f)
+                    liveControllers += c
+                    // 同时发声的实例保持精简,避免无限堆积
+                    while (liveControllers.size > 6) {
+                        runCatching { liveControllers.removeAt(0).close() }
+                    }
+                } catch (e: Throwable) {
+                    android.util.Log.e("liuguang", "intro cue $kind failed: ${e.message}")
+                }
+            }
+            cueIndex++
+        }
+    }
+
+    fun end() {
+        if (!active) return
+        active = false
+        // 开场播完(或用户点了跳过)就在这里落盘"已看过",
+        // 只有真正走到这一步才算一次完整的开场体验。
+        runCatching { IntroPrefs.markSeen(context) }
+        // 让还在响的音自然收尾,不硬切(硬切会有"咔"声)
+        val fading = liveControllers.toList()
+        liveControllers.clear()
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+            fading.forEach { runCatching { it.close() } }
+        }, 2400L)
+        fx?.stop()
+        scene?.endIntro()
+        hud?.enabled = false
+        confirmHitBox?.enabled = false
+        // 关掉视野兜底面:开场结束后场景要恢复正常交互(光团、长按空白等)
+        rayCatcher?.enabled = false
+        IntroState.active.value = false
+        IntroState.skip.value = false
+        IntroState.titleOn.value = false
+        IntroState.stage.value = 0
+        IntroState.awaitingConfirm.value = false
+    }
+
+    fun replay() {
+        end()
+        // 手动重播时重置"本进程已播"标记,让这次能正常开始
+        IntroPrefs.allowReplay()
+        begin()
+    }
+
+    fun destroy() {
+        active = false
+        liveControllers.forEach { runCatching { it.close() } }
+        liveControllers.clear()
+        fx?.stop()
+        scene?.endIntro()
+        hud?.enabled = false
+
+        // ⚠️ 必须**真正销毁**这两个实体,不能只置 enabled=false。
+        // 它们是挂在场景里的:尤其 rayCatcher 是 8×6 米的大碰撞面,
+        // 只禁用不销毁时,若重进主界面后有任何路径重新启用它,
+        // 就会挡住整个场景的射线 —— 表现就是"返回主界面后整屏点不动"。
+        runCatching { confirmHitBox?.destroy() }
+        confirmHitBox = null
+        runCatching { rayCatcher?.destroy() }
+        rayCatcher = null
+
+        // 清掉全局单例状态(必须)
+        IntroState.reset()
+        // 断开全局回调,避免旧实例被引用
+        IntroControl.replay = null
+        IntroControl.confirm = null
+        IntroControl.loginInstead = null
+
+        // 重置内部标志,保证同一个实例可以重新 attach
+        // (以前不重置 attached,导致重建后 attach 直接 return,开场永远不再播)
+        attached = false
+        scene = null
+        hud = null
+        hmd = null
+        t0 = 0L
+    }
+}
+
+// ---------------------------------------------------------------------------
+// HUD 面板(Compose,挂成 AttachmentPanel)
+// ---------------------------------------------------------------------------
+private val cyan = Color(0xFF7FE7FF)
+// 说明文字:之前是 alpha 0.75 的半透明白,在磨砂玻璃上明显发灰看不清。
+// 改成完全不透明的高亮度冷白,只在明度上和纯白标题拉开层次。
+private val dim = Color(0xFFE4EDF7)
+
+@Composable
+fun IntroHud() {
+    if (!IntroState.active.value) return
+    val stage = IntroState.stage.value
+    val titleOn = IntroState.titleOn.value
+    val awaiting = IntroState.awaitingConfirm.value
+
+    // 光标闪烁
+    var blink by remember { mutableStateOf(true) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(430L)
+            blink = !blink
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .width(820.dp)
+            .height(470.dp)
+            .clip(RoundedCornerShape(26.dp))
+            // 从 90% 提到 97% 不透明:半透明底会让浅色文字继续变灰,
+            // 而这块面板是常驻信息区,可读性优先于"透出房间"的通透感。
+            .background(Color(0xF70A0E14))
+            .padding(horizontal = 36.dp, vertical = 28.dp),
+    ) {
+        Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.Top) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(text = "◈ 浮游城 · 神经连接协议", fontSize = 19.sp, color = cyan)
+                // 用户要求:删掉"跳过"按钮。开场只保留「进入空间」这一个出口。
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(text = "────────────────────────────────", fontSize = 12.sp, color = dim)
+            Spacer(modifier = Modifier.height(18.dp))
+
+            if (titleOn) {
+                Text(text = "LINK START", fontSize = 62.sp, color = Color.White)
+                Spacer(modifier = Modifier.height(16.dp))
+                Text(text = "「留光」 · 把这一刻,留在这里", fontSize = 24.sp, color = cyan)
+                Spacer(modifier = Modifier.height(16.dp))
+                Text(
+                    text = if (awaiting) "光团已就位,请确认进入" else "光团已就位${if (blink) " ▍" else ""}",
+                    fontSize = 19.sp,
+                    color = dim,
+                )
+                // 停在确认页时:LINK START 演完,但**不直接放进空间**。
+                // 已登录 → 「进入空间」;未登录 → 「登录」。
+                // 理由:光团是隐私,必须有身份才能进。
+                if (awaiting) {
+                    Spacer(modifier = Modifier.height(26.dp))
+                    val logged = AuthState.currentUser.value != null
+                    // 这个高度要和 isConfirmButtonPoint() 里的几何判定对齐;
+                    // 改动这里的字号/间距时,记得同步那边的常量。
+                    Button(
+                        onClick = {
+                            if (logged) {
+                                IntroControl.confirm?.invoke()
+                            } else {
+                                // 未登录:先收掉开场,再弹登录窗口
+                                IntroControl.loginInstead?.invoke()
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().height(72.dp),
+                    ) {
+                        Text(
+                            text = if (logged) "进入空间  ▸" else "登录  ▸",
+                            fontSize = 24.sp,
+                            color = Color.White,
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(14.dp))
+                    if (logged) {
+                        Text(
+                            text = "把视线对准这个按钮,捏合一次",
+                            fontSize = 15.sp,
+                            color = dim,
+                        )
+                    }
+                }
+            } else {
+                val lines = listOf(
+                    "神经链路 …… 建立中",
+                    "LINK 通路 …… 已锁定",
+                    "空间锚定 …… 就绪",
+                    "记忆索引 …… 已读取 5 个光团",
+                )
+                lines.forEachIndexed { i, s ->
+                    if (i < stage) {
+                        Text(
+                            text = "› $s",
+                            fontSize = 22.sp,
+                            color = if (i == stage - 1) Color.White else dim,
+                        )
+                        Spacer(modifier = Modifier.height(14.dp))
+                    }
+                }
+                Text(text = if (blink) "▍" else " ", fontSize = 22.sp, color = cyan)
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 设置窗口
+// ---------------------------------------------------------------------------
+@Composable
+fun SettingsWindowContent() {
+    val ctx = LocalContext.current
+    val nav = LocalSpatialNavigator.current
+    var enabled by remember { mutableStateOf(IntroPrefs.isEnabled(ctx)) }
+    val me = AuthState.currentUser.value
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 34.dp, vertical = 26.dp),
+        verticalArrangement = Arrangement.Top,
+    ) {
+        // ---- 标题栏 ----
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(text = "设置", fontSize = 34.sp, color = Color.White)
+            Button(onClick = { nav.closeWindowContainer() }) {
+                Text(text = "✕", fontSize = 24.sp, color = Color.White)
+            }
+        }
+        Spacer(modifier = Modifier.height(20.dp))
+
+        // ---- 开场动画开关 ----
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(text = "启动时播放开场", fontSize = 20.sp, color = Color.White)
+                Spacer(modifier = Modifier.height(5.dp))
+                Text(
+                    text = if (enabled) "每次打开都走一遍 LINK START" else "直接进入空间",
+                    fontSize = 14.sp,
+                    color = Color.White.copy(alpha = 0.7f),
+                )
+            }
+            Switch(
+                checked = enabled,
+                onCheckedChange = {
+                    enabled = it
+                    IntroPrefs.setEnabled(ctx, it)
+                },
+            )
+        }
+
+        Spacer(modifier = Modifier.height(20.dp))
+        Button(
+            onClick = {
+                nav.closeWindowContainer()
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                    IntroControl.replay?.invoke()
+                }, 260L)
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(text = "立即重播开场", fontSize = 18.sp, color = Color.White)
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // ---- 退出登录 ----
+        // 用低饱和的红色调,和其他主操作区分开,避免误触
+        Button(
+            onClick = {
+                AuthControl.logout?.invoke()
+                AuthState.currentUser.value = null
+                nav.closeWindowContainer()
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(text = "退出登录", fontSize = 18.sp, color = Color(0xFFFFB4B4))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 「我的」窗口(内容待补,先搭好入口和骨架)
+// ---------------------------------------------------------------------------
+@Composable
+fun ProfileWindowContent() {
+    val nav = LocalSpatialNavigator.current
+    val me = AuthState.currentUser.value
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 34.dp, vertical = 26.dp),
+        verticalArrangement = Arrangement.Top,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(text = "我的", fontSize = 34.sp, color = Color.White)
+            Button(onClick = { nav.closeWindowContainer() }) {
+                Text(text = "✕", fontSize = 24.sp, color = Color.White)
+            }
+        }
+        Spacer(modifier = Modifier.height(22.dp))
+
+        // 头像 + 用户名
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(72.dp)
+                    .clip(RoundedCornerShape(36.dp))
+                    .background(Color(0x33FFFFFF)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color.White),
+                )
+            }
+            Spacer(modifier = Modifier.width(18.dp))
+            Column {
+                Text(text = me ?: "未登录", fontSize = 26.sp, color = Color.White)
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "浮游城 · 留光",
+                    fontSize = 14.sp,
+                    color = Color.White.copy(alpha = 0.66f),
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(26.dp))
+
+        // 占位:后续内容(我留下的光团 / 收藏 / 设置等)加在这里
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(150.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(Color(0x14FFFFFF)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "更多内容后续加入",
+                fontSize = 15.sp,
+                color = Color.White.copy(alpha = 0.45f),
+            )
+        }
+    }
+}

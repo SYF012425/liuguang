@@ -1,0 +1,90 @@
+package com.liuguang.space.content
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * 记忆本地存储。
+ *
+ * 为什么需要:用户反馈"新建的光团重启就没了"。之前 MemoryListState 是纯内存 list,
+ * 应用一退出就清空。现在把整个记忆列表用 SharedPreferences + JSON 存下来。
+ *
+ * 设计取舍:
+ * - 用 SharedPreferences 而不是 Room/DataStore:只需要存几十条记录,
+ *   引数据库会增加编译依赖和启动开销,不值得。
+ * - JSON 手写而不是 kotlinx.serialization:避免加 Gradle 插件,保持构建简单。
+ * - 存的是 Memory 的全部字段(含素材路径),但不存 3D 坐标 —— 位置由创建顺序推算,
+ *   这样布局逻辑改动时不会出现历史数据位置错乱。
+ */
+internal object MemoryStore {
+    private const val FILE = "liuguang_memories"
+    private const val KEY = "memories_json"
+
+    private fun sp(c: Context) = c.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+
+    /** 读取已保存的记忆列表;没有数据时返回空列表(不返回演示数据) */
+    fun load(c: Context): List<Memory> {
+        val raw = sp(c).getString(KEY, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    add(
+                        Memory(
+                            id = o.optString("id"),
+                            title = o.optString("title"),
+                            time = o.optString("time"),
+                            quote = o.optString("quote"),
+                            name = o.optString("name"),
+                            image = o.optStringOrNull("image"),
+                            audio = o.optStringOrNull("audio"),
+                            model = o.optStringOrNull("model"),
+                            video = o.optStringOrNull("video"),
+                        )
+                    )
+                }
+            }
+        }.getOrElse {
+            android.util.Log.e("liuguang", "MemoryStore.load failed: ${it.message}")
+            emptyList()
+        }
+    }
+
+    /** 保存整个列表(简单起见全量覆盖,数据量很小) */
+    fun save(c: Context, memories: List<Memory>) {
+        runCatching {
+            val arr = JSONArray()
+            memories.forEach { m ->
+                arr.put(
+                    JSONObject().apply {
+                        put("id", m.id)
+                        put("title", m.title)
+                        put("time", m.time)
+                        put("quote", m.quote)
+                        put("name", m.name)
+                        put("image", m.image ?: JSONObject.NULL)
+                        put("audio", m.audio ?: JSONObject.NULL)
+                        put("model", m.model ?: JSONObject.NULL)
+                        put("video", m.video ?: JSONObject.NULL)
+                    }
+                )
+            }
+            sp(c).edit().putString(KEY, arr.toString()).apply()
+        }.onFailure {
+            android.util.Log.e("liuguang", "MemoryStore.save failed: ${it.message}")
+        }
+    }
+
+    /** 清空(用于调试或"重置"功能) */
+    fun clear(c: Context) {
+        sp(c).edit().remove(KEY).apply()
+    }
+
+    private fun JSONObject.optStringOrNull(key: String): String? {
+        if (isNull(key)) return null
+        val v = optString(key, "")
+        return if (v.isEmpty()) null else v
+    }
+}

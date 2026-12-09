@@ -1,0 +1,2401 @@
+﻿package com.liuguang.space.content
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.pico.spatial.core.ecs.CollisionComponent
+import com.pico.spatial.core.ecs.Entity
+import com.pico.spatial.core.ecs.InteractableComponent
+import com.pico.spatial.core.ecs.LoadType
+import com.pico.spatial.core.ecs.LookAtComponent
+import com.pico.spatial.core.ecs.ModelComponent
+import com.pico.spatial.core.ecs.PointLightComponent
+import com.pico.spatial.core.ecs.TransformComponent
+import com.pico.spatial.core.ecs.audio.AudioPlayerController
+import com.pico.spatial.core.ecs.resource.AudioResource
+import com.pico.spatial.core.ecs.resource.BlendingMode
+import com.pico.spatial.core.ecs.resource.MaterialCullingMode
+import com.pico.spatial.core.ecs.resource.MeshResource
+import com.pico.spatial.core.ecs.resource.PhysicsMaterialResource
+import com.pico.spatial.core.ecs.resource.ShapeResource
+import com.pico.spatial.core.ecs.resource.TextureResource
+import com.pico.spatial.core.ecs.resource.UnlitMaterial
+import com.pico.spatial.core.ecs.resource.VideoMaterial
+import com.pico.spatial.core.ecs.VideoPlayerComponent
+import com.pico.spatial.core.ecs.video.CypressMediaPlayer
+import com.pico.spatial.core.ecs.video.CypressMediaPlayerCallback
+import com.pico.spatial.core.ecs.video.VideoDimensionMode
+import com.pico.spatial.core.math.Color4
+import com.pico.spatial.core.math.EulerAngles
+import com.pico.spatial.core.math.Vector3
+import com.pico.spatial.ui.foundation.material.backgroundMaterial
+import com.pico.spatial.ui.platform.Material
+import com.pico.spatial.ui.platform.MaterialHighlight
+import com.pico.spatial.tracking.hmd.HMDTrackingData
+import com.pico.spatial.tracking.hmd.HMDTrackingProvider
+import com.pico.spatial.ui.design.Button
+import com.pico.spatial.ui.design.Slider
+import com.pico.spatial.ui.design.Text
+import com.pico.spatial.ui.design.TextField
+import com.pico.spatial.ui.foundation.content.SpatialView
+import com.pico.spatial.ui.foundation.gesture.TargetEntity
+import com.pico.spatial.ui.foundation.hover.spatialHoverEffect
+import com.pico.spatial.ui.foundation.gesture.detectSpatialDragGesture
+import com.liuguang.space.platform.PhotoPicker
+import com.liuguang.space.platform.PhotoPickerLauncher
+import com.pico.spatial.ui.foundation.gesture.detectSpatialPointerEvent
+import com.pico.spatial.ui.foundation.gesture.detectSpatialScaleGesture
+import com.pico.spatial.ui.foundation.gesture.detectSpatialTapGesture
+import com.pico.spatial.ui.platform.LocalSpatialContainerStateManager
+import com.pico.spatial.ui.platform.containers.LocalSpatialNavigator
+import com.pico.spatial.ui.platform.LocalSpatialContainerStateManager
+import kotlinx.coroutines.delay
+import kotlin.math.sin
+
+// ---- 记忆数据模型 ----
+data class Memory(
+    val id: String,
+    val title: String,
+    val time: String,
+    val quote: String,
+    val name: String = "",       // 光团命名(标签显示)
+    val image: String? = null,
+    val audio: String? = null,
+    val model: String? = null,
+    val video: String? = null,
+)
+
+private val demoMemories = listOf(
+    Memory("m1", "天台夕阳", "2026 年 12 月 · 天台的最后一点夕阳", "「有些瞬间,只在某个地方发生。」", model = "2026_12_6.glb"),
+    Memory("m2", "教室雨声", "2026 年 6 月 · 傍晚教室窗边的雨声", "「那天的雨,下在了青春里。」"),
+    Memory("m3", "深夜的笑", "2026 年 9 月 · 深夜楼下的一句笑", "「笑声落进夜色,成了路标。」"),
+    Memory("m4", "初雪", "2026 年 1 月 · 操场上第一片雪", "「雪落下的时候,世界很安静。」"),
+    Memory("m5", "毕业那天", "2026 年 7 月 · 校门口的告别", "「我们说好,谁也不许回头。」"),
+)
+
+/**
+ * 是否植入 5 个演示光团。
+ *
+ * 用户要求"把 5 个光团全删了":现在默认是**空场景**,由用户自己新建。
+ * 演示数据保留在本文件里,把这里改成 true 就能恢复。
+ */
+private const val SEED_DEMO_MEMORIES = false
+
+private val demoPositions = listOf(
+    Vector3(-1.2f, 1.4f, -1.8f),
+    Vector3(-0.6f, 1.15f, -2.1f),
+    Vector3(0f, 1.4f, -1.8f),
+    Vector3(0.6f, 1.15f, -2.1f),
+    Vector3(1.2f, 1.4f, -1.8f),
+)
+
+// 动态记忆列表(初始为空,由用户在空间里新建;启动时从本地存档恢复)
+object MemoryListState {
+    val memories = mutableStateListOf<Memory>()
+
+    /** 是否已经做过一次"启动初始化"(避免重复加载覆盖用户新建的数据) */
+    var initialized = false
+
+    /**
+     * 启动时调用:从本地存档恢复记忆。
+     * 首次启动且无存档时,按 SEED_DEMO_MEMORIES 决定是否植入演示光团。
+     */
+    fun initFromStorage(context: android.content.Context) {
+        if (initialized) return
+        initialized = true
+        val saved = MemoryStore.load(context)
+        memories.clear()
+        if (saved.isNotEmpty()) {
+            memories.addAll(saved)
+        } else if (SEED_DEMO_MEMORIES) {
+            memories.addAll(demoMemories)
+        }
+    }
+
+    /** 任何增删改后调用,把最新列表落盘 */
+    fun persist(context: android.content.Context) {
+        MemoryStore.save(context, memories)
+    }
+}
+
+// 每个光团独立窗口:记录"哪个窗口当前开着"
+object MemoryState {
+    val openIds = mutableStateOf(setOf<String>())
+
+    // 窗口被用户关掉时的回调(由 HomeStage 注入 scene.closeContentById)
+    var followClose: ((String) -> Unit)? = null
+}
+
+// 可选的素材清单(预打包进 assets,新建时从中选择;照片用压缩小图避免卡死)
+private val imageChoices = listOf("images/winter_road_small.jpg", "images/street_small.jpg")
+private val audioChoices = listOf("sounds/ambient.wav", "sounds/rain.wav", "sounds/wind.wav", "sounds/bell.wav")
+private val modelChoices = listOf("2026_12_6.glb", "box.usdz")
+private val videoChoices = listOf("videos/2.mp4", "videos/1.mp4")
+
+// 新建光团的输入与确认状态
+object CreateState {
+    // 用 TextFieldValue 保留光标/选区信息(PICO 空间输入法下 String 版会丢光标,导致一直重复输入)
+    val title = mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(""))
+    val content = mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(""))
+    val name = mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(""))
+    val image = mutableStateOf<String?>(null)
+    val audio = mutableStateOf<String?>(null)
+    val model = mutableStateOf<String?>(null)
+    val video = mutableStateOf<String?>(null)
+    val naming = mutableStateOf(false) // 是否进入"命名"步骤
+    val pending = mutableStateOf(false)
+    val renameTargetId = mutableStateOf<String?>(null) // 非空=重命名模式,值为目标记忆 id
+}
+
+// 长按光团弹出的菜单:记录目标记忆 id(以及是否要删除/修改/重命名)
+object MenuState {
+    val targetId = mutableStateOf<String?>(null)
+    val deleteRequested = mutableStateOf(false)
+    val editRequested = mutableStateOf(false)
+    val renameRequested = mutableStateOf(false)
+}
+
+// 音频播放状态(每个带音频的光团独立一个 controller;音量全局)
+object AudioState {
+    val controllers = mutableStateMapOf<String, AudioPlayerController>()
+    val playingIds = mutableStateOf(setOf<String>()) // 正在播放的记忆 id 集合(驱动 UI 刷新)
+    val volume = mutableStateOf(0.8f)
+    // 进度/时长按光团分桶:同时开多个音频窗口时互不干扰(否则两个窗口共用一个值会串台)
+    val positions = mutableStateMapOf<String, Long>()  // memoryId -> 当前进度(毫秒)
+    val durations = mutableStateMapOf<String, Long>()  // memoryId -> 总时长(毫秒)
+    // 正在被拖动进度的光团(拖动期间暂停轮询覆盖,避免进度条被拉回去)
+    val seekingIds = mutableStateMapOf<String, Boolean>()
+
+    fun positionOf(id: String): Long = positions[id] ?: 0L
+    fun durationOf(id: String): Long = durations[id] ?: 0L
+    fun isSeeking(id: String): Boolean = seekingIds[id] == true
+
+    fun setSeeking(id: String, v: Boolean) {
+        if (v) seekingIds[id] = true else seekingIds.remove(id)
+    }
+}
+
+// 视频播放状态(当前打开的视频光团 id + 进度/音量)
+object VideoState {
+    val activeId = mutableStateOf<String?>(null) // 当前正在播放的视频光团 id
+    val playing = mutableStateOf(false)
+    val positionMs = mutableStateOf(0L)
+    val durationMs = mutableStateOf(0L)
+    val volume = mutableStateOf(0.8f)
+    val seekTargetMs = mutableStateOf(-1L) // -1 表示无 seek 请求;否则为目标毫秒
+    val isSeeking = mutableStateOf(false)  // seek 期间暂停进度轮询覆盖
+}
+
+// ---------------------------------------------------------------------------
+// 竖向胶囊工具条:长按空白处唤出,里面是「新建」和「设置」
+// 收起后不占场景;出现位置 = 长按到的那个点(略往身前拉一点,避免贴着脸)
+// ---------------------------------------------------------------------------
+object DockState {
+    val visible = mutableStateOf(false)
+    // 动画进度 0..1(驱动缩放/透明度,让面板"很平滑地"出来)
+    val appear = mutableStateOf(0f)
+    // 面板世界位置(由长按点算出)
+    var anchor = Vector3(0f, 1.25f, -1.3f)
+
+    // 累积的拖动像素位移,由 SpatialDock 的 Compose 手势写入、场景层读取后清零
+    var dragX = 0f
+    var dragY = 0f
+    val dragVersion = mutableStateOf(0)  // 递增以通知场景层"有新位移了"
+
+    // 每帧推进动画:目标值由 visible 决定
+    // 弹出略慢(有质感),收起必须快(用户点完就希望它立刻让开)
+    fun tick(dtSec: Float) {
+        val target = if (visible.value) 1f else 0f
+        val cur = appear.value
+        if (cur == target) return
+        // 收起:30 → 约 200ms 收完(标准 UI 时长);弹出:14 → 约 350ms,有质感但不拖沓
+        val speed = if (target > cur) 14.0f else 30.0f
+        val next = cur + (target - cur) * (1f - kotlin.math.exp(-speed * dtSec))
+        appear.value = if (kotlin.math.abs(next - target) < 0.004f) target else next
+    }
+
+    /** 立即收起(点按钮后用,不给用户等待动画的时间) */
+    fun hideNow() {
+        visible.value = false
+        appear.value = 0f
+    }
+}
+
+// 调试用:让 ADB 广播能直接唤出工具条(真机上仍走长按空白处)
+internal object DockControl {
+    var debugShow: (() -> Unit)? = null
+    // 工具条三个按钮的动作。由 HomeStage 注入,
+    // 这样 Compose 里的点击和场景层的几何命中可以复用同一套逻辑。
+    var debugCreate: (() -> Unit)? = null
+    var debugSettings: (() -> Unit)? = null
+    var debugProfile: (() -> Unit)? = null
+}
+
+// 工具条的世界缩放:dp→米换算后只有几厘米,必须放大才看得清(和开场 HUD 的 HUD_SCALE 同理)
+private const val DOCK_SCALE = 1.6f
+
+// ---------------------------------------------------------------------------
+// 工具条的世界尺寸(供场景层的几何点击判定用)
+//
+// 推导依据:
+//   Compose 内容 104dp × 400dp
+//   HUD 面板 820dp × 1.6 ⇒ 世界宽 1.24m,即 dp→米 ≈ 1.24/820/1.6 ≈ 0.000945 m/dp
+//   而工具条实体额外缩放 DOCK_SCALE=1.6
+//   ⇒ 世界宽 ≈ 104 * 0.000945 * 1.6 ≈ 0.157m,世界高 ≈ 400 * 0.000945 * 1.6 ≈ 0.605m
+//
+// 判定时给 25% 余量(用户点边缘也应该算命中),避免"差一点点就点不到"。
+// 注意:这些值如果和 SpatialDock 里的 width/height 不一致,会导致点击区域错位,
+// 改尺寸时**必须同步改这里**。
+// ---------------------------------------------------------------------------
+private const val DOCK_HALF_W = 0.10f   // 半宽 ≈ 0.157/2 * 1.25
+private const val DOCK_HALF_H = 0.38f   // 半高 ≈ 0.605/2 * 1.25
+private const val DOCK_HALF_D = 0.30f   // 厚度方向给足(射线命中点在面板前后有浮动)
+
+// 模拟器屏幕尺寸(2560x1440)。仅用于把 info.x/info.y 归一化成相对位置,
+// 不用于绝对像素匹配 —— 真机分辨率不同也不影响。
+private const val SCREEN_W_EST = 2560f
+private const val SCREEN_H_EST = 1440f
+
+@Composable
+fun HomeStage() {
+    val context = LocalContext.current
+    val navigator = LocalSpatialNavigator.current
+    val scene = remember { LightClusterScene() }
+    val hmdProvider = remember { HMDTrackingProvider() }
+    var modelEntity by remember { mutableStateOf<Entity?>(null) }
+    scene.appContext = context
+    // ---- 登录状态:未登录时不能看任何光团(光团是隐私) ----
+    // 先确保内置演示账号存在(cs / 123456),演示时可直接登录
+    AuthStore.seedBuiltinIfNeeded(context)
+    val loggedUser = AuthStore.currentUser(context)
+    AuthState.currentUser.value = loggedUser
+    AuthControl.login = { n, p -> AuthStore.login(context, n, p) }
+    AuthControl.register = { n, p -> AuthStore.register(context, n, p) }
+    AuthControl.logout = { AuthStore.logout(context) }
+    // 登录/注册页之间切换:**只切状态,不动窗口**。
+    //
+    // 原来这里是 close 一个窗口 + open 另一个窗口,每次都要走一遍
+    // WindowContainer 的创建/销毁(SpatialStubActivity 生命周期),所以会明显卡一下。
+    // 现在两个界面共用一个 auth_window,切换只是 Compose 内部重组,瞬间完成。
+    AuthEvents.onOpenRegister = {
+        AuthState.showSession("register")
+    }
+    AuthEvents.onOpenLogin = {
+        AuthState.showSession("login")
+    }
+    // 设置里点「我的」
+    AuthEvents.onOpenProfile = {
+        navigator.openWindowContainer("profile_window")
+    }
+
+    // 启动即从本地存档恢复记忆(必须在 scene.bind() 之前,否则光团会被创建两次)
+    MemoryListState.initFromStorage(context)
+    // 已登录后重新显示光团;登出则隐藏
+    LaunchedEffect(AuthState.currentUser.value) {
+        scene.setClustersVisible(AuthState.currentUser.value != null)
+    }
+    // 登录/注册成功后:显示光团,并关掉认证窗口
+    LaunchedEffect(AuthState.currentUser.value) {
+        if (AuthState.currentUser.value != null) {
+            scene.setClustersVisible(true)
+            // 只在这里关一次。登录按钮的 onClick 里不再调 closeWindowContainer,
+            // 否则重复关闭会让系统的窗口管理器状态错乱。
+            navigator.closeWindowContainer("auth_window")
+            // 认证结束,Stage 收回输入控制权
+            AuthState.showLogin.value = false
+            AuthState.showRegister.value = false
+        }
+    }
+    // 窗口被关掉时同步关闭场景内容(见 MemoryWindowContent 里的监听)
+    MemoryState.followClose = { id -> scene.closeContentById(id) }
+    // 开场导演(黑场 / 光之隧道 / 光团飞入 / HUD / 音效)
+    val intro = remember { IntroDirector(context) }
+    IntroControl.replay = { intro.replay() }
+    // 「进入空间」按钮 → 由使用者亲手确认,开场不会自己收尾
+    IntroControl.confirm = { intro.confirm() }
+    // 未登录时的「登录」按钮:收掉开场 + 弹登录窗口。
+    // 注意:**只有用户主动点这个按钮,登录窗口才出现**。
+    // 不要在"开场结束"时自动弹 —— 用户明确反馈过"我没点登录,登录界面就出来了"。
+    IntroControl.loginInstead = {
+        // 先取局部引用再调:intro.confirm() 内部可能清理全局回调,
+        // 顺序颠倒会出现"收掉了开场但窗口没弹"。
+        val nav = navigator
+        intro.confirm()
+        // 标记登录态:让 Stage 让出输入(否则登录窗口点不动)
+        AuthState.showLogin.value = true
+        nav.openWindowContainer("auth_window")
+    }
+
+    // ⚠️ 防御性重绑:每次 HomeStage 重组都重新挂一遍回调。
+    // 因为 IntroDirector.destroy() 会把这三个全局回调置 null,
+    // 如果组合重建时没有重新赋值,按钮就会彻底失效(表现为"点进入空间没反应")。
+    LaunchedEffect(Unit) {
+        IntroControl.replay = { intro.replay() }
+        IntroControl.confirm = { intro.confirm() }
+        IntroControl.loginInstead = {
+            val nav = navigator
+            intro.confirm()
+            AuthState.showLogin.value = true
+            nav.openWindowContainer("auth_window")
+        }
+    }
+    // 唤出竖向快捷面板(WindowContainer 版)
+    DockControl.debugShow = {
+        android.util.Log.i("liuguang", "open dock_window")
+        navigator.openWindowContainer("dock_window")
+    }
+
+    // ---- 快捷面板三个按钮的实际动作 ----
+    // 面板现在是 WindowContainer(dock_window),点击后先关掉它,再打开目标窗口。
+    // 注意:不要对**同一个**窗口做 close+open,会触发容器生命周期冲突导致卡顿。
+    // 这里关的是 dock_window、开的是另一个窗口,没有问题。
+    DockControl.debugCreate = {
+        CreateState.title.value = androidx.compose.ui.text.input.TextFieldValue("")
+        CreateState.content.value = androidx.compose.ui.text.input.TextFieldValue("")
+        CreateState.name.value = androidx.compose.ui.text.input.TextFieldValue("")
+        CreateState.image.value = null
+        CreateState.audio.value = null
+        CreateState.model.value = null
+        CreateState.video.value = null
+        CreateState.naming.value = false
+        CreateState.renameTargetId.value = null
+        navigator.closeWindowContainer("dock_window")
+        navigator.openWindowContainer("create_window")
+    }
+    DockControl.debugSettings = {
+        android.util.Log.i("liuguang", "dock 设置 clicked -> open settings_window")
+        navigator.closeWindowContainer("dock_window")
+        navigator.openWindowContainer("settings_window")
+    }
+    DockControl.debugProfile = {
+        android.util.Log.i("liuguang", "dock 我的 clicked -> open me_window")
+        navigator.closeWindowContainer("dock_window")
+        navigator.openWindowContainer("me_window")
+    }
+
+    DisposableEffect(Unit) {
+        // 进入主场景时先兜一次底:清掉可能残留的开场状态。
+        // 这是"返回主界面卡死"的第一道防线 —— 单例状态如果停在 active=true,
+        // pointerInput 会把后续所有点击吞掉,整屏看起来就是卡死。
+        IntroState.reset()
+        hmdProvider.start()
+        onDispose {
+            hmdProvider.stop()
+            intro.destroy()
+            scene.destroy()
+            // 第二道防线:离开主场景时再次清空,保证下次进来是干净的
+            IntroState.reset()
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            scene.animate()
+            intro.tick()
+            // 推进工具条的出现/收起动画(按 16ms 一帧算 dt)
+            DockState.tick(0.016f)
+            scene.applyDockState()
+            delay(16L)
+        }
+    }
+
+    // 异步加载"天台夕阳"光团的 3D 场景模型(大 glb 不能阻塞主线程)
+    LaunchedEffect(Unit) {
+        val root = Entity.loadSuspend("asset://2026_12_6.glb")
+        scene.attachSceneModel(root)
+        modelEntity = root
+    }
+
+    // 监听"确认":新建光团 或 重命名已有光团
+    LaunchedEffect(CreateState.pending.value) {
+        if (CreateState.pending.value) {
+            val renameTarget = CreateState.renameTargetId.value
+            if (renameTarget != null) {
+                // 重命名模式:更新目标光团的名字
+                val name = CreateState.name.value.text.trim()
+                scene.renameMemory(renameTarget, name)
+            } else {
+                // 新建模式
+                val title = CreateState.title.value.text.trim()
+                val content = CreateState.content.value.text.trim()
+                val name = CreateState.name.value.text.trim()
+                val image = CreateState.image.value
+                val audio = CreateState.audio.value
+                val model = CreateState.model.value
+                val video = CreateState.video.value
+                if (title.isNotEmpty() || content.isNotEmpty() || name.isNotEmpty() || image != null || audio != null || model != null || video != null) {
+                    scene.createMemory(title, content, name, image, audio, model, video)
+                }
+            }
+            CreateState.pending.value = false
+            CreateState.title.value = androidx.compose.ui.text.input.TextFieldValue("")
+            CreateState.content.value = androidx.compose.ui.text.input.TextFieldValue("")
+            CreateState.name.value = androidx.compose.ui.text.input.TextFieldValue("")
+            CreateState.image.value = null
+            CreateState.audio.value = null
+            CreateState.model.value = null
+            CreateState.video.value = null
+            CreateState.naming.value = false
+            CreateState.renameTargetId.value = null
+            // 关闭新建窗口
+            navigator.closeWindowContainer("create_window")
+        }
+    }
+
+    // 记忆数量变化(新建光团)时,下一帧补挂新光团的命名标签
+    LaunchedEffect(MemoryListState.memories.size) {
+        delay(50L) // 等 attachments 重组出新面板
+        MemoryListState.memories.forEachIndexed { i, _ ->
+            scene.attachmentsProvider?.invoke("label_$i")?.let { panel ->
+                scene.attachLabel(i, panel)
+            }
+        }
+    }
+
+    // 视频控制面板:播放/暂停/音量/进度 同步到 CypressMediaPlayer
+    LaunchedEffect(VideoState.playing.value) {
+        val p = scene.currentVideoPlayer() ?: return@LaunchedEffect
+        if (VideoState.playing.value) {
+            p.play()
+        } else {
+            p.pause()
+        }
+    }
+    LaunchedEffect(VideoState.volume.value) {
+        scene.currentVideoPlayer()?.setVolume(VideoState.volume.value)
+    }
+    // seek 桥接
+    LaunchedEffect(VideoState.seekTargetMs.value) {
+        val t = VideoState.seekTargetMs.value
+        if (t >= 0) {
+            VideoState.isSeeking.value = true
+            VideoState.positionMs.value = t
+            scene.currentVideoPlayer()?.seekTo(t)
+            VideoState.seekTargetMs.value = -1L
+            // seek 是异步的,等播放器真正跳转完成(最多 1.5s),期间进度条锁定在目标值
+            delay(1500L)
+            VideoState.isSeeking.value = false
+        }
+    }
+    // 视频控制窗口 open/close
+    LaunchedEffect(VideoState.activeId.value) {
+        // 不再用独立窗口,点视频面板控制播放/暂停
+    }
+    // 进度轮询
+    LaunchedEffect(VideoState.activeId.value) {
+        // 注意:不能在这里用 `?: return` 提前退出。视频是异步 prepare 的,
+        // 光团刚打开时播放器可能还没就绪,提前退出会导致进度条再也不更新。
+        while (VideoState.activeId.value != null) {
+            val p = scene.currentVideoPlayer()
+            if (p != null && VideoState.playing.value && !VideoState.isSeeking.value) {
+                VideoState.positionMs.value = p.getCurrentPosition()
+                val d = p.getDuration()
+                if (d > 0L) VideoState.durationMs.value = d
+            }
+            delay(500L)
+        }
+    }
+
+    // 监听"删除请求":菜单里点删除后,删光团 + 关菜单/记忆窗口
+    LaunchedEffect(MenuState.deleteRequested.value) {
+        if (MenuState.deleteRequested.value) {
+            val id = MenuState.targetId.value
+            if (id != null) {
+                val index = MemoryListState.memories.indexOfFirst { it.id == id }
+                scene.deleteMemory(id)
+                if (index >= 0) navigator.closeWindowContainer("memory_window_$index")
+                navigator.closeWindowContainer("menu_window")
+            }
+            MenuState.deleteRequested.value = false
+            MenuState.targetId.value = null
+        }
+    }
+
+    // 监听"修改请求":菜单里点修改后,关菜单(后续可扩展编辑窗口)
+    LaunchedEffect(MenuState.editRequested.value) {
+        if (MenuState.editRequested.value) {
+            navigator.closeWindowContainer("menu_window")
+            MenuState.editRequested.value = false
+            MenuState.targetId.value = null
+        }
+    }
+
+    // 监听"重命名请求":菜单里点重命名后,打开命名窗口预填当前名字
+    LaunchedEffect(MenuState.renameRequested.value) {
+        if (MenuState.renameRequested.value) {
+            val id = MenuState.targetId.value
+            if (id != null) {
+                // 预填当前名字
+                val mem = MemoryListState.memories.firstOrNull { it.id == id }
+                CreateState.name.value = androidx.compose.ui.text.input.TextFieldValue(mem?.name ?: "")
+                CreateState.renameTargetId.value = id
+                CreateState.naming.value = true
+                navigator.closeWindowContainer("menu_window")
+                navigator.openWindowContainer("create_window")
+            }
+            MenuState.renameRequested.value = false
+            MenuState.targetId.value = null
+        }
+    }
+
+    SpatialView(
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+                // 长按(无位移)= 弹菜单;短按 = 切换;拖动 = 移动光团
+                var pressTarget: Entity? = null
+                var pressTime: Long = 0L
+                var pressX = 0f
+                var pressY = 0f
+                detectSpatialPointerEvent(context, targetedToEntity = TargetEntity.any()) { infos ->
+                    // 开场动画期间:吞掉所有场景点击/长按,避免误开窗口或把光团拖离原位。
+                    // 确认页唯一出路 = 点到「进入空间」按钮本身(点面板别处无效)。
+                    //
+                    // ⚠️ 卡死防护:这个分支一旦因为状态残留一直为 true,整屏就点不动了
+                    // (用户反馈"返回主界面卡死"就是这种表现)。
+                    // 所以这里追加两条自救规则:
+                    //   1) 不在确认页(演出还在放)→ 最多吞 12 秒,超时自动收掉开场;
+                    //   2) 在确认页 → 保留按钮判定,同时保留键盘应急出口(见 IntroControl)。
+                    if (IntroState.active.value) {
+                        val now = System.currentTimeMillis()
+                        val stale = !IntroState.awaitingConfirm.value &&
+                            intro.activeForMs(now) > 12_000L
+                        if (stale) {
+                            android.util.Log.w(
+                                "liuguang",
+                                "intro watchdog: active but not awaiting for >12s, force end",
+                            )
+                            intro.confirm()
+                        }
+                        for (info in infos) {
+                            if (info.isUpEvent() && IntroState.awaitingConfirm.value) {
+                                // 通道一:命中 HUD 面板实体(unity 里那个按钮是贴图,
+                                // Compose 的 clickable 在 3D 中不一定收得到事件,实测点不动)
+                                val hitPanel = intro.isHudTarget(info.targetedEntity)
+                                // 通道二:纯几何判定(面板没有碰撞体时射线会打空,position3D 不可靠)
+                                val p = info.position3D
+                                val hitGeo = intro.isConfirmButtonPoint(p.x, p.y, p.z)
+                                // 通道三:兜底 —— 落在面板范围内也算。
+                                // 模拟器/真机上射线经常打空,不能让用户卡死在确认页。
+                                val hitAny = intro.isAnyHudPoint(p.x, p.y, p.z)
+                                // 通道四:纯 2D 屏幕坐标兜底。
+                                // 模拟器打空时 position3D 会返回几千米外的值(实测 x=1225,y=-3028),
+                                // 完全不可靠;但 info.x/info.y 是屏幕坐标,始终有效。
+                                // 只要点在屏幕下半部中央区域,就认为是想点「进入空间」。
+                                val hit2D = intro.isConfirmButtonScreenPoint(info.x, info.y)
+                                android.util.Log.i(
+                                    "liuguang",
+                                    "intro confirm probe panel=$hitPanel geo=$hitGeo any=$hitAny " +
+                                        "2d=$hit2D screen=(${info.x},${info.y}) target=${info.targetedEntity} " +
+                                        "p3d=(${p.x},${p.y},${p.z})",
+                                )
+                                if (hitPanel || hitGeo || hitAny || hit2D) {
+                                    android.util.Log.i("liuguang", "intro confirm ACCEPTED")
+                                    // 关键:这里要和按钮的 onClick 走同一套分支。
+                                    // 之前无脑调 intro.confirm(),导致未登录时直接收掉开场、
+                                    // 但不弹登录窗口 —— 用户看到的就是"点了登录没反应"。
+                                    if (AuthState.currentUser.value != null) {
+                                        intro.confirm()
+                                    } else if (IntroControl.loginInstead != null) {
+                                        IntroControl.loginInstead?.invoke()
+                                    } else {
+                                        intro.confirm()
+                                    }
+                                }
+                            }
+                        }
+                        return@detectSpatialPointerEvent false
+                    }
+                    for (info in infos) {
+                        if (info.isDownEvent()) {
+                            pressTarget = info.targetedEntity
+                            pressTime = info.uptimeMillis
+                            pressX = info.x
+                            pressY = info.y
+                        } else if (info.isUpEvent()) {
+                            val target = pressTarget
+                            pressTarget = null
+                            val held = info.uptimeMillis - pressTime
+                            // 用指针屏幕坐标判断位移(照片 LookAt 旋转会漂移 3D 命中点,用 2D 坐标更稳)
+                            val dx = info.x - pressX
+                            val dy = info.y - pressY
+                            // 位移容差 40px 对鼠标/触控板太敏感:手一抖就被判成"拖动",
+                            // 长按于是永远不成立。放宽到 90px(约 2.3cm),仍然能区分拖动。
+                            val moved = (dx * dx + dy * dy) > (90f * 90f)
+                            // 长按阈值 800ms 也偏长,降到 600ms;并打日志方便诊断
+                            val isLong = held >= 600L && !moved
+                            android.util.Log.i(
+                                "liuguang",
+                                "pointer up: held=${held}ms moved=$moved blankCheck target=$target",
+                            )
+                            // "空白"有两种情况:
+                            // 1) target == null —— 射线完全没命中任何实体(极少,因为现在有背景碰撞平面兜底)
+                            // 2) 命中了背景碰撞平面 —— 这是"点空白处"的正常路径
+                            val isBlank = target == null || scene.isBackground(target)
+                            if (isBlank) {
+                                // ---- 长按空白处:唤出竖向快捷面板(WindowContainer)----
+                                //
+                                // 架构变更后这里变得很简单:面板是 dock_window,
+                                // 点击由系统窗口处理,不再需要任何场景层几何判定。
+                                // (之前工具条是 AttachmentPanel,点击收不到,
+                                //  所以堆了 isInsideDock / handleDockTap / 屏幕兜底一大套,
+                                //  现在全部不需要了。)
+                                if (isLong) {
+                                    android.util.Log.i("liuguang", "long-press blank -> open dock_window")
+                                    navigator.openWindowContainer("dock_window")
+                                }
+                            } else {
+                                when {
+                                    scene.isSceneModel(target) -> {
+                                        scene.closeSceneModel()
+                                    }
+                                    scene.isVideoPanel(target) -> {
+                                        // 点视频面板 → 播放/暂停切换
+                                        if (!moved) {
+                                            scene.toggleVideoPlay()
+                                        }
+                                    }
+                                    scene.isPhotoPanel(target) -> {
+                                        if (isLong) {
+                                            // 长按照片 → 弹光团菜单
+                                            val mid = scene.photoOwnerId(target)
+                                            if (mid != null) {
+                                                MenuState.targetId.value = mid
+                                                MenuState.deleteRequested.value = false
+                                                navigator.openWindowContainer("menu_window")
+                                            }
+                                        } else if (!moved) {
+                                            // 短按照片 → 切换该光团内容(照片/视频/3D 显示或隐藏)
+                                            val mid = scene.photoOwnerId(target)
+                                            if (mid != null) {
+                                                scene.toggleContentById(mid)
+                                            }
+                                        }
+                                    }
+                                    else -> {
+                                        if (isLong) {
+                                            val mid = scene.memoryIdOf(target)
+                                            if (mid != null) {
+                                                MenuState.targetId.value = mid
+                                                MenuState.deleteRequested.value = false
+                                                navigator.openWindowContainer("menu_window")
+                                            }
+                                        } else if (!moved) {
+                                            // 短按(没拖动)→ 有文字开文字窗口,有音频开音频窗口(两个独立);纯照片/3D 只切换内容
+                                            val mem = scene.memoryOf(target)
+                                            if (mem != null && (mem.title.isNotEmpty() || mem.audio != null)) {
+                                                scene.toggleMemory(target) { memory, index, open ->
+                                                    val winId = "memory_window_$index"
+                                                    val audioWinId = "audio_window_$index"
+                                                    if (open) {
+                                                        // 有文字 → 开文字窗口;有音频 → 开音频窗口(错开时间让系统自动排布)
+                                                        if (memory.title.isNotEmpty()) {
+                                                            navigator.openWindowContainer(winId)
+                                                            // 文字窗口先开,音频窗口延迟打开,系统会自动错开位置避免重叠
+                                                            if (memory.audio != null) {
+                                                                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                                                                    navigator.openWindowContainer(audioWinId)
+                                                                }, 120L)
+                                                            }
+                                                        } else if (memory.audio != null) {
+                                                            navigator.openWindowContainer(audioWinId)
+                                                        }
+                                                    } else {
+                                                        // 关闭时也要走场景,让照片/视频/3D/音频一起关掉,
+                                                        // 否则窗口关了内容还挂在场景里,下次要点两次才能重开
+                                                        scene.closeContentById(memory.id)
+                                                        navigator.closeWindowContainer(winId)
+                                                        navigator.closeWindowContainer(audioWinId)
+                                                    }
+                                                }
+                                            } else {
+                                                scene.toggleContent(target)
+                                            }
+                                        }
+                                        // 拖动时 moved=true,这里不做点击/长按处理
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    false
+                }
+            }
+            .pointerInput(modelEntity) {
+                val model = modelEntity ?: return@pointerInput
+                detectSpatialDragGesture(context, targetedToEntity = TargetEntity.hit(model)) { value ->
+                    if (IntroState.active.value) return@detectSpatialDragGesture
+                    scene.moveModel(value.dragAmount.x, value.dragAmount.y, value.dragAmount.z)
+                }
+            }
+            .pointerInput(Unit) {
+                // 拖动:光团/照片/视频
+                detectSpatialDragGesture(context, targetedToEntity = TargetEntity.any()) { value ->
+                    if (IntroState.active.value) return@detectSpatialDragGesture
+                    val target = value.targetEntity ?: return@detectSpatialDragGesture
+                    when {
+                        scene.isVideoPanel(target) -> scene.moveVideo(target, value.dragAmount.x, value.dragAmount.y, value.dragAmount.z)
+                        scene.isPhotoPanel(target) -> scene.movePhoto(target, value.dragAmount.x, value.dragAmount.y, value.dragAmount.z)
+                        scene.isCluster(target) -> scene.moveCluster(target, value.dragAmount.x, value.dragAmount.y, value.dragAmount.z)
+                    }
+                }
+            }
+            .pointerInput(modelEntity) {
+                val model = modelEntity ?: return@pointerInput
+                detectSpatialScaleGesture(context, targetedToEntity = TargetEntity.hit(model)) { value ->
+                    if (IntroState.active.value) return@detectSpatialScaleGesture
+                    scene.scaleModel(value.scaleValue)
+                }
+            }
+            .pointerInput(Unit) {
+                // 捏合缩放照片/视频
+                detectSpatialScaleGesture(context, targetedToEntity = TargetEntity.any()) { value ->
+                    if (IntroState.active.value) return@detectSpatialScaleGesture
+                    val target = value.targetEntity
+                    if (target != null) {
+                        when {
+                            scene.isVideoPanel(target) -> scene.scaleVideo(target, value.scaleValue)
+                            scene.isPhotoPanel(target) -> scene.scalePhoto(target, value.scaleValue)
+                        }
+                    }
+                }
+            },
+        attachments = {
+            // 每个光团一个标签,优先显示命名(name),否则标题(title)
+            MemoryListState.memories.forEachIndexed { i, m ->
+                AttachmentPanel("label_$i") {
+                    Text(
+                        text = when {
+                            m.name.isNotEmpty() -> m.name
+                            m.title.isNotEmpty() -> m.title
+                            else -> m.quote
+                        },
+                        fontSize = 20.sp,
+                        color = Color.White.copy(alpha = 0.9f),
+                    )
+                }
+            }
+            // 视频控制面板(播放/暂停 + 进度 + 音量)
+            AttachmentPanel("video_control") {
+                VideoControlPanel()
+            }
+            // 开场 HUD(WRAP_CONTENT 让面板按内容真实尺寸展开;显式 CENTER 对齐,否则默认锚在角落)
+            AttachmentPanel(
+                "intro_hud",
+                alignment = com.pico.spatial.core.ecs.AttachmentPanelComponent.Alignment.CENTER,
+            ) {
+                IntroHud()
+            }
+            // 注意:原来这里有个 "spatial_dock" AttachmentPanel,
+            // 因为贴片面板里的 Compose 控件收不到点击,已改为 WindowContainer("dock_window"),
+            // 声明在 Main.kt 里。
+        },
+    ) { content, attachments ->
+        scene.bind { e -> content.addEntity(e); Unit }
+        // 每个光团的标签,挂在光团上(新建光团会在下一帧由 HomeStage 里的 LaunchedEffect 补挂)
+        MemoryListState.memories.forEachIndexed { i, _ ->
+            attachments.entity("label_$i")?.let { panel ->
+                scene.attachLabel(i, panel)
+            }
+        }
+        // 保存 attachments 引用,供 HomeStage 响应式补挂新标签
+        scene.attachmentsProvider = { id -> attachments.entity(id) }
+        // 视频控制面板
+        attachments.entity("video_control")?.let { panel ->
+            scene.videoControlPanel = panel
+            panel.enabled = false
+        }
+        // 竖向快捷面板已改为 WindowContainer(dock_window),这里不再挂贴片实体
+        // 开场:HUD 面板 + 3D 特效 + 光团飞入
+        intro.attach(
+            add = { e -> content.addEntity(e); Unit },
+            scene = scene,
+            hudPanel = attachments.entity("intro_hud"),
+            hmdProvider = hmdProvider,
+        )
+    }
+}
+
+/**
+ * 视频播放控制条。
+ *
+ * 布局参照官方 SpatialVideo 示例的 `PlaybackToolbar`:
+ *   播放/暂停 · 当前时间 · 进度条 · 总时长 · 音量
+ * 全部排成一行,而不是竖排 —— 横排更紧凑,不遮挡视频画面,
+ * 而且符合"播放器控件条"的通用心智模型(和手机/网页视频一致)。
+ *
+ * 交互细节(也从官方学的):
+ * - 拖动进度条时只更新 UI 预览(isSeeking),**松手才真正 seek**,
+ *   避免拖动过程中频繁 seek 造成的卡顿和进度回跳。
+ * - 时长未就绪时(durMs<=0)不显示进度条,避免出现 0..0 的无效控件。
+ */
+@Composable
+fun VideoControlPanel() {
+    val playing = VideoState.playing.value
+    val vol = VideoState.volume.value
+    val durMs = VideoState.durationMs.value
+    val posMs = VideoState.positionMs.value
+
+    Row(
+        modifier = Modifier
+            .width(1000.dp)
+            .height(96.dp)
+            .clip(RoundedCornerShape(24.dp))
+            .background(Color(0xE61A1E26))
+            .padding(horizontal = 20.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        // ---- 播放 / 暂停 ----
+        Button(
+            onClick = { VideoState.playing.value = !VideoState.playing.value },
+            modifier = Modifier.width(96.dp).height(48.dp),
+        ) {
+            Text(text = if (playing) "暂停" else "播放", fontSize = 16.sp, color = Color.White)
+        }
+
+        Spacer(modifier = Modifier.width(16.dp))
+
+        // ---- 当前时间 ----
+        Text(
+            text = formatTime(posMs),
+            fontSize = 15.sp,
+            color = Color.White.copy(alpha = 0.92f),
+        )
+
+        Spacer(modifier = Modifier.width(12.dp))
+
+        // ---- 进度条 ----
+        if (durMs > 0) {
+            Slider(
+                value = (posMs.toFloat() / 1000f).coerceIn(0f, durMs.toFloat() / 1000f),
+                onValueChange = { sec ->
+                    // 拖动中:只改 UI 预览,并标记正在拖动
+                    VideoState.isSeeking.value = true
+                    VideoState.positionMs.value = (sec * 1000f).toLong()
+                },
+                onValueChangeFinished = {
+                    // 松手才真正 seek
+                    VideoState.seekTargetMs.value = VideoState.positionMs.value
+                },
+                modifier = Modifier.weight(1f),
+                valueRange = 0f..(durMs.toFloat() / 1000f),
+            )
+        } else {
+            // 时长未就绪:占位,保持布局稳定
+            Spacer(modifier = Modifier.weight(1f))
+        }
+
+        Spacer(modifier = Modifier.width(12.dp))
+
+        // ---- 总时长 ----
+        Text(
+            text = formatTime(durMs),
+            fontSize = 15.sp,
+            color = Color.White.copy(alpha = 0.92f),
+        )
+
+        Spacer(modifier = Modifier.width(16.dp))
+
+        // ---- 音量 ----
+        Text(text = "音量", fontSize = 14.sp, color = Color.White.copy(alpha = 0.85f))
+        Spacer(modifier = Modifier.width(8.dp))
+        Slider(
+            value = vol,
+            onValueChange = { v -> VideoState.volume.value = v },
+            modifier = Modifier.width(150.dp),
+            valueRange = 0f..1f,
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 竖向胶囊工具条(长按空白处唤出):新建 / 设置
+// 视觉规格:宽 92dp 的竖长胶囊,磨砂深色底 + 细描边,两个图标竖排,
+// 出现时整体从 0.86 缩放到 1.0 并淡入,配合 DockState.tick 的缓动做到"很平滑"
+// ---------------------------------------------------------------------------
+/**
+ * 竖向快捷面板内容(新建 / 设置 / 我的)。
+ *
+ * ⚠️ 架构变更(2026-12-09):
+ * 之前这里是 `AttachmentPanel`(3D 场景里的贴片面板)。实测**贴片面板里的
+ * Compose 控件收不到点击** —— ViewRootImpl 日志一直是
+ * `entityUUID=0, hitHoverNodeIds=[]`,试过手势冲突修复、去掉 graphicsLayer
+ * 缩放、专用拖动把手、场景层几何判定、屏幕坐标兜底,全部无效。
+ *
+ * 结论:AttachmentPanel 里的交互在这套环境下不可靠。
+ * 现在改为放进 **WindowContainer**(系统窗口),和「新建窗口 / 设置窗口」
+ * 同一类容器 —— 那几个窗口的点击一直正常。
+ *
+ * 代价:
+ * - 窗口自带系统标题栏(自动隐藏),不能像贴片那样完全无边框;
+ * - 不能像贴片那样自由拖到空间任意位置(但系统窗口本身可拖动)。
+ * 换来的是**点击一定可用**,这是最基础的可用性,优先级高于视觉。
+ *
+ * 视觉仍然保持原来的竖向胶囊风格:极淡白底 + 白色细描边 + 三个图标竖排。
+ */
+@Composable
+fun SpatialDockContent() {
+    Column(
+        modifier = Modifier
+            .widthIn(min = 96.dp)
+            .padding(vertical = 14.dp, horizontal = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        // ---- 新建光团 ----
+        DockItem(
+            label = "新建",
+            onClick = { DockControl.debugCreate?.invoke() },
+        ) {
+            Box(modifier = Modifier.size(42.dp), contentAlignment = Alignment.Center) {
+                Box(
+                    modifier = Modifier.size(38.dp).clip(RoundedCornerShape(19.dp))
+                        .background(Brush.radialGradient(listOf(Color(0x4D7FE7FF), Color(0x007FE7FF)))),
+                )
+                Box(modifier = Modifier.size(3.dp, 24.dp).clip(RoundedCornerShape(2.dp)).background(Color(0xFFBFF3FF)))
+                Box(modifier = Modifier.size(24.dp, 3.dp).clip(RoundedCornerShape(2.dp)).background(Color(0xFFBFF3FF)))
+            }
+        }
+
+        // 细分隔线(渐隐到两端)
+        DockDivider()
+
+        // ---- 设置 ----
+        DockItem(
+            label = "设置",
+            onClick = { DockControl.debugSettings?.invoke() },
+        ) {
+            Box(
+                modifier = Modifier.size(42.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(19.dp))
+                        .background(
+                            Brush.radialGradient(
+                                listOf(Color(0x3D7FE7FF), Color(0x007FE7FF))
+                            )
+                        ),
+                )
+                // 齿轮:外圈 + 中心点,暖白
+                Box(
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .border(2.dp, Color(0xFFE8F6FF), RoundedCornerShape(12.dp)),
+                )
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(Color(0xFFE8F6FF)),
+                )
+            }
+        }
+
+        DockDivider()
+
+        // ---- 我的 ----
+        DockItem(
+            label = "我的",
+            onClick = { DockControl.debugProfile?.invoke() },
+        ) {
+            Box(
+                modifier = Modifier.size(42.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(19.dp))
+                        .background(
+                            Brush.radialGradient(
+                                listOf(Color(0x3D7FE7FF), Color(0x007FE7FF))
+                            )
+                        ),
+                )
+                // 人形:头 + 肩,用 offset 精确摆位(align+padding 会把图形压扁)
+                Box(
+                    modifier = Modifier
+                        .offset(y = (-6).dp)
+                        .size(11.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0xFFE8F6FF)),
+                )
+                Box(
+                    modifier = Modifier
+                        .offset(y = 6.dp)
+                        .width(20.dp)
+                        .height(10.dp)
+                        .clip(RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp))
+                        .background(Color(0xFFE8F6FF)),
+                )
+            }
+        }
+    }
+}
+
+/** 工具条里的渐隐分隔线 */
+@Composable
+private fun DockDivider() {
+    Box(
+        modifier = Modifier
+            .width(40.dp)
+            .height(1.dp)
+            .background(
+                brush = Brush.horizontalGradient(
+                    listOf(Color.Transparent, Color(0x33FFFFFF), Color.Transparent)
+                )
+            ),
+    )
+}
+
+/**
+ * 工具条里的一项:图标 + 小字,带按压反馈。
+ *
+ * ⚠️ 关键:只能有一个手势检测器。
+ * 之前同时用了 `pointerInput { detectTapGestures }`(做按压反馈)
+ * 和 `clickable`(做点击),两者会抢同一个点击事件 ——
+ * detectTapGestures 先消费掉手势,clickable 就永远收不到 onClick,
+ * 表现为"按钮怎么点都没反应"。
+ *
+ * 现在只用 clickable 的 interactionSource 做按压反馈,不再自己拦手势。
+ */
+@Composable
+private fun DockItem(
+    label: String,
+    // 默认用 SAO 青白色系,调用处不必每次传
+    accent: Color = Color(0xFFE8F6FF),
+    glow: Color = Color(0x267FE7FF),
+    onClick: () -> Unit,
+    icon: @Composable () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+
+    Column(
+        modifier = Modifier
+            .width(88.dp)
+            .height(88.dp)
+            .clip(RoundedCornerShape(30.dp))
+            .background(if (pressed) glow else Color.Transparent)
+            // 系统级空间悬停效果(参照官方 SpatialUI 示例):
+            // 高亮由 PICO OS 在**客户端进程之外**完成,不占应用渲染开销,
+            // 且能提供比手写按压变色更自然的反馈。
+            .spatialHoverEffect()
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick,
+            ),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        icon()
+        Spacer(modifier = Modifier.height(7.dp))
+        Text(
+            text = label,
+            fontSize = 14.sp,
+            color = if (pressed) accent.copy(alpha = 1f) else accent.copy(alpha = 0.82f),
+        )
+    }
+}
+
+@Composable
+fun MemoryWindowContent(memory: Memory) {
+    val navigator = LocalSpatialNavigator.current
+    // 用户点系统标题栏 ✕ 关掉窗口时,让场景里的照片/视频/3D 一起关掉,
+    // 否则窗口关了但内容还在场景里,下次点光团会被判成"已打开"而要连点两次。
+    val containerState = LocalSpatialContainerStateManager.current
+    val onstage by containerState.isOnstage
+    var everOnstage by remember { mutableStateOf(false) }
+    LaunchedEffect(onstage) {
+        if (onstage) {
+            everOnstage = true
+        } else if (everOnstage) {
+            // 曾经上过舞台又离场 = 被用户关掉了
+            MemoryState.followClose?.invoke(memory.id)
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 40.dp, vertical = 24.dp),
+        verticalArrangement = Arrangement.Top,
+    ) {
+        // 顶部:标题(若有)+ 自定义关闭按钮
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (memory.title.isNotEmpty()) {
+                Text(text = memory.title, fontSize = 44.sp, color = Color.White)
+            }
+            Button(
+                onClick = { navigator.closeWindowContainer() },
+            ) {
+                Text(text = "✕", fontSize = 26.sp, color = Color.White)
+            }
+        }
+        // 只有非空才显示时间和引言
+        if (memory.time.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(22.dp))
+            Text(text = memory.time, fontSize = 28.sp, color = Color.White.copy(alpha = 0.92f))
+        }
+        if (memory.quote.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(22.dp))
+            Text(text = memory.quote, fontSize = 24.sp, color = Color.White.copy(alpha = 0.92f))
+        }
+    }
+}
+
+@Composable
+fun AudioWindowContent(memory: Memory) {
+    val navigator = LocalSpatialNavigator.current
+    // 与文字窗口同样的逻辑:窗口被关掉时,停掉这个光团的音频并复位进度
+    val containerState = LocalSpatialContainerStateManager.current
+    val onstage by containerState.isOnstage
+    var everOnstage by remember { mutableStateOf(false) }
+    LaunchedEffect(onstage) {
+        if (onstage) {
+            everOnstage = true
+        } else if (everOnstage) {
+            AudioState.controllers[memory.id]?.stop()
+            AudioState.playingIds.value = AudioState.playingIds.value - memory.id
+            AudioState.positions.remove(memory.id)
+            AudioState.durations.remove(memory.id)
+            AudioState.setSeeking(memory.id, false)
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 40.dp, vertical = 24.dp),
+        verticalArrangement = Arrangement.Top,
+    ) {
+        // 顶部:标题 + 关闭按钮
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(text = "音频", fontSize = 36.sp, color = Color.White)
+            Button(
+                onClick = {
+                    AudioState.controllers[memory.id]?.stop()
+                    AudioState.playingIds.value = AudioState.playingIds.value - memory.id
+                    navigator.closeWindowContainer()
+                },
+            ) {
+                Text(text = "✕", fontSize = 26.sp, color = Color.White)
+            }
+        }
+        Spacer(modifier = Modifier.height(24.dp))
+
+        val ctrl = AudioState.controllers[memory.id]
+        val playing = AudioState.playingIds.value.contains(memory.id)
+        val vol = AudioState.volume.value
+
+        // 轮询更新播放进度(按光团分桶,多个音频窗口同时开也不会串台)
+        LaunchedEffect(playing, ctrl) {
+            while (playing) {
+                ctrl?.let { c ->
+                    if (!AudioState.isSeeking(memory.id)) {
+                        AudioState.positions[memory.id] = c.getCurrentPosition()
+                        AudioState.durations[memory.id] = c.getDuration()
+                    }
+                }
+                delay(500L)
+            }
+        }
+
+        Button(
+            onClick = {
+                if (ctrl != null) {
+                    if (playing) {
+                        ctrl.pause()
+                        AudioState.playingIds.value = AudioState.playingIds.value - memory.id
+                    } else {
+                        ctrl.resume()
+                        if (!ctrl.isPlaying()) ctrl.play()
+                        AudioState.playingIds.value = AudioState.playingIds.value + memory.id
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(text = if (playing) "暂停" else "播放", fontSize = 22.sp, color = Color.White)
+        }
+
+        // 进度条(拖动预览,松手才 seek)
+        Spacer(modifier = Modifier.height(14.dp))
+        val durMs = AudioState.durationOf(memory.id)
+        val posMs = AudioState.positionOf(memory.id)
+        if (durMs > 0) {
+            Slider(
+                value = (posMs.toFloat() / 1000f).coerceIn(0f, durMs.toFloat() / 1000f),
+                onValueChange = { sec ->
+                    AudioState.setSeeking(memory.id, true)
+                    AudioState.positions[memory.id] = (sec * 1000f).toLong()
+                },
+                onValueChangeFinished = {
+                    AudioState.setSeeking(memory.id, false)
+                    ctrl?.seekTo(AudioState.positionOf(memory.id))
+                },
+                modifier = Modifier.fillMaxWidth(),
+                valueRange = 0f..(durMs.toFloat() / 1000f),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(text = formatTime(posMs), fontSize = 14.sp, color = Color.White.copy(alpha = 0.9f))
+                Text(text = formatTime(durMs), fontSize = 14.sp, color = Color.White.copy(alpha = 0.9f))
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+        Text(text = "音量", fontSize = 18.sp, color = Color.White.copy(alpha = 0.9f))
+        Spacer(modifier = Modifier.height(6.dp))
+        Slider(
+            value = vol,
+            onValueChange = { v ->
+                AudioState.volume.value = v
+                ctrl?.setVolume(v)
+            },
+            modifier = Modifier.fillMaxWidth(),
+            valueRange = 0f..1f,
+        )
+    }
+}
+
+@Composable
+fun MenuWindowContent() {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 28.dp, vertical = 22.dp),
+        verticalArrangement = Arrangement.Top,
+    ) {
+        Text(text = "光团操作", fontSize = 30.sp, color = Color.White)
+        Spacer(modifier = Modifier.height(18.dp))
+        Button(
+            onClick = { MenuState.renameRequested.value = true },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(text = "重命名", fontSize = 22.sp)
+        }
+        Spacer(modifier = Modifier.height(14.dp))
+        Button(
+            onClick = { MenuState.deleteRequested.value = true },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(text = "删除", fontSize = 22.sp)
+        }
+        Spacer(modifier = Modifier.height(14.dp))
+        Button(
+            onClick = {
+                MenuState.editRequested.value = true
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(text = "修改", fontSize = 22.sp)
+        }
+    }
+}
+
+@Composable
+fun CreateWindowContent() {
+    val context = LocalContext.current
+
+    // 监听照片选择结果:用户从系统文件选择器选中图片后,把 URI 存进 CreateState.image
+    LaunchedEffect(PhotoPicker.version) {
+        if (PhotoPicker.version > 0) {
+            val uri = PhotoPicker.selectedUri
+            if (uri != null) {
+                // 把 content URI 转成绝对文件路径(TextureResource 需要 file 路径)
+                val path = resolveContentUri(context, uri)
+                CreateState.image.value = path
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 28.dp, vertical = 24.dp),
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        if (CreateState.naming.value) {
+            // 第二步:给光团命名
+            Column {
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(text = "留光", fontSize = 36.sp, color = Color.White)
+                }
+                Spacer(modifier = Modifier.height(24.dp))
+                Text(text = "给这个光团命名", fontSize = 18.sp, color = Color.White)
+                Spacer(modifier = Modifier.height(10.dp))
+                TextField(
+                    value = CreateState.name.value,
+                    onValueChange = { CreateState.name.value = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                )
+                Spacer(modifier = Modifier.height(24.dp))
+            }
+            // 底部:确认创建
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center,
+            ) {
+                Button(
+                    onClick = { CreateState.pending.value = true },
+                    modifier = Modifier,
+                ) {
+                    Text(text = "确认创建", fontSize = 18.sp, color = Color.White)
+                }
+            }
+        } else {
+            // 第一步:填写内容
+            Column {
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(text = "留光", fontSize = 36.sp, color = Color.White)
+                }
+                Spacer(modifier = Modifier.height(22.dp))
+
+                // 标题输入框(窗口第一行)
+                Text(text = "标题", fontSize = 16.sp, color = Color.White.copy(alpha = 0.9f))
+                Spacer(modifier = Modifier.height(6.dp))
+                TextField(
+                    value = CreateState.title.value,
+                    onValueChange = { CreateState.title.value = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                )
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // 内容输入框(想说的话)
+                Text(text = "内容", fontSize = 16.sp, color = Color.White.copy(alpha = 0.9f))
+                Spacer(modifier = Modifier.height(6.dp))
+                TextField(
+                    value = CreateState.content.value,
+                    onValueChange = { CreateState.content.value = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(90.dp),
+                )
+
+                Spacer(modifier = Modifier.height(18.dp))
+
+                // 素材选项(一行 4 个,短标签)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ChipButton(
+                        text = if (CreateState.image.value == null) "照片" else "照片✓",
+                        active = CreateState.image.value != null,
+                        onClick = { cycleImage() },
+                    )
+                    ChipButton(
+                        text = if (CreateState.audio.value == null) "音频" else "音频✓",
+                        active = CreateState.audio.value != null,
+                        onClick = { cycleAudio() },
+                    )
+                    ChipButton(
+                        text = if (CreateState.video.value == null) "视频" else "视频✓",
+                        active = CreateState.video.value != null,
+                        onClick = { cycleVideo() },
+                    )
+                    ChipButton(
+                        text = if (CreateState.model.value == null) "3D" else "3D✓",
+                        active = CreateState.model.value != null,
+                        onClick = { cycleModel() },
+                    )
+                }
+                val selectedText = buildString {
+                    CreateState.image.value?.let { append("照片:${shortName(it)}  ") }
+                    CreateState.audio.value?.let { append("音频:${shortName(it)}  ") }
+                    CreateState.video.value?.let { append("视频:${shortName(it)}  ") }
+                    CreateState.model.value?.let { append("3D:${shortName(it)}") }
+                }
+                if (selectedText.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(text = selectedText, fontSize = 15.sp, color = Color.White)
+                }
+            }
+
+            // 底部中间:"下一步"按钮 → 进入命名步骤
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center,
+            ) {
+                Button(
+                    onClick = { CreateState.naming.value = true },
+                    modifier = Modifier,
+                ) {
+                    Text(text = "下一步:命名", fontSize = 18.sp, color = Color.White)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChipButton(text: String, active: Boolean, onClick: () -> Unit) {
+    Button(
+        onClick = onClick,
+        modifier = Modifier,
+    ) {
+        Text(
+            text = if (active) "$text ✓" else text,
+            fontSize = 16.sp,
+            color = Color.White,
+        )
+    }
+}
+
+// ---- 素材循环选择辅助 ----
+private fun shortName(path: String): String = path.substringAfterLast('/')
+
+// 毫秒 → "mm:ss" 格式
+/**
+ * 毫秒 → 时间字符串。
+ *
+ * 自适应格式:不足 1 小时用 `M:SS`(phone 播放器的通用写法,更简洁),
+ * 超过 1 小时才补成 `H:MM:SS`。
+ * 官方示例固定用 `HH:MM:SS`,但短视频场景里一直显示 `00:00:12` 反而啰嗦。
+ */
+private fun formatTime(ms: Long): String {
+    val totalSec = (ms / 1000).coerceAtLeast(0)
+    val h = totalSec / 3600
+    val m = (totalSec / 60) % 60
+    val s = totalSec % 60
+    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
+}
+
+// 把 content:// URI 转成绝对文件路径(用于 TextureResource 加载)
+private fun resolveContentUri(context: android.content.Context, uri: android.net.Uri): String? {
+    // 如果已经是 file:// 或绝对路径,直接返回
+    if (uri.scheme == "file") return uri.path
+    if (uri.scheme == null && uri.toString().startsWith("/")) return uri.toString()
+    // content:// 通过 ContentResolver 查 _data
+    return try {
+        context.contentResolver.query(uri, arrayOf(android.provider.MediaStore.Images.Media.DATA), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    } catch (e: Exception) {
+        null
+    }
+}
+
+private fun photoLabel(): String {
+    val cur = CreateState.image.value
+    return if (cur == null) "照片" else "照片:${shortName(cur)}"
+}
+private fun audioLabel(): String {
+    val cur = CreateState.audio.value
+    return if (cur == null) "音频" else "音频:${shortName(cur)}"
+}
+private fun modelLabel(): String {
+    val cur = CreateState.model.value
+    return if (cur == null) "3D" else "3D:${shortName(cur)}"
+}
+private fun videoLabel(): String {
+    val cur = CreateState.video.value
+    return if (cur == null) "视频" else "视频:${shortName(cur)}"
+}
+private fun cycleChoice(current: String?, list: List<String>): String? {
+    if (current == null) return list.firstOrNull()
+    val idx = list.indexOf(current)
+    if (idx < 0 || idx >= list.size - 1) return null // 到最后一个再点 = 取消选择
+    return list[idx + 1]
+}
+private fun cycleImage() { CreateState.image.value = cycleChoice(CreateState.image.value, imageChoices) }
+private fun cycleAudio() { CreateState.audio.value = cycleChoice(CreateState.audio.value, audioChoices) }
+private fun cycleModel() { CreateState.model.value = cycleChoice(CreateState.model.value, modelChoices) }
+private fun cycleVideo() {
+    CreateState.video.value = cycleChoice(CreateState.video.value, videoChoices)
+}
+
+private class LightCluster(position: Vector3, var memory: Memory) {
+    private val startNanos = System.nanoTime()
+    private val orbMat = UnlitMaterial.create().apply {
+        setBaseColor(Color4.WHITE)
+        setBlendingMode(BlendingMode.TRANSPARENT)
+        setOpacity(0.75f)
+    }
+    private val orb = Entity().apply {
+        components.set(ModelComponent(MeshResource.createSphere(0.1f), orbMat))
+    }
+    private val light = PointLightComponent(Color4.WHITE, 2.0f, 3.0f)
+    // 光团原本应该在的位置(开场飞行结束后回到这里)
+    private val home = position
+    // 挂在光团上的命名标签(开场时先藏起来,落位那一刻再亮)
+    var label: Entity? = null
+
+    val root: Entity = Entity().apply {
+        setName("anchor_" + System.nanoTime())
+        components.set(InteractableComponent())
+        components.set(
+            CollisionComponent(
+                collisionShape = listOf(ShapeResource.createSphere(0.25f)),
+                physicsMaterial = PhysicsMaterialResource(),
+            )
+        )
+        addChild(orb)
+        components[TransformComponent::class.java]?.setPosition(position)
+    }
+
+    fun setLit(lit: Boolean) {
+        if (lit) {
+            if (root.components[PointLightComponent::class.java] == null) {
+                root.components.set(light)
+            }
+        } else {
+            root.components.remove(PointLightComponent::class.java)
+        }
+    }
+
+    fun animate() {
+        val t = (System.nanoTime() - startNanos) / 1_000_000_000.0
+        val ft = t.toFloat()
+        val s = (sin(ft * 1.8f) + 1f) / 2f
+        val sc = 1f + 0.05f * s
+        root.components[TransformComponent::class.java]?.setScaleVector(Vector3(sc, sc, sc))
+        if (root.components[PointLightComponent::class.java] != null) {
+            light.intensity = 1.8f + 0.6f * s
+        }
+    }
+
+    // ---- 开场:藏起来,等一颗颗飞入 ----
+    fun beginIntro() {
+        root.enabled = false
+        orbMat.setOpacity(0f)
+        root.components.remove(PointLightComponent::class.java)
+        label?.enabled = false
+        root.components[TransformComponent::class.java]?.setScaleVector(Vector3(0.12f, 0.12f, 0.12f))
+        root.components[TransformComponent::class.java]?.setPosition(displayPos)
+    }
+
+    /**
+     * 开场/确认页期间光团停留的位置。
+     *
+     * 为什么要单独算一个位置:LINK START 面板挂在 z=-1.85、y=1.35 上,
+     * 而演示光团原本的落点是 y=1.4(视线高度),z 还比面板更近,
+     * 结果中间那颗光团直接盖在「LINK START」字样上,很难看。
+     *
+     * 这里把光团压到面板下方一字排开:y 降到 0.62(面板下沿之下),
+     * z 稍微后撤一点,保证整块面板干净、光团也完整可见。
+     */
+    private val displayPos: Vector3 = Vector3(
+        home.x * 0.95f,
+        0.62f,
+        home.z + 0.15f,
+    )
+
+    /**
+     * 按时间 t(秒)推进这颗光团的入场。
+     * 3.55s 起每颗间隔 0.17s,从下方远处的黑暗中以缓出曲线飞入并轻微过冲,落位后点亮。
+     */
+    fun updateIntro(t: Float, index: Int) {
+        val start = 3.55f + index * 0.17f
+        val dur = 1.05f
+        val raw = (t - start) / dur
+        if (raw < 0f) {
+            root.enabled = false
+            return
+        }
+        val k = raw.coerceAtMost(1f)
+        root.enabled = true
+
+        // 缓出三次曲线:起步快、收尾稳
+        val e = 1f - (1f - k) * (1f - k) * (1f - k)
+        // 起点:下方偏外、更远的黑暗里
+        val sx = displayPos.x * 2.1f
+        val sy = displayPos.y - 1.25f
+        val sz = displayPos.z - 1.3f
+        val px = sx + (displayPos.x - sx) * e
+        val py = sy + (displayPos.y - sy) * e
+        val pz = sz + (displayPos.z - sz) * e
+        val tr = root.components[TransformComponent::class.java]
+        tr?.setPosition(Vector3(px, py, pz))
+
+        // 缩放:由小变大 + 落位前的轻微弹一下
+        val pop = 0.35f * sin(3.1415928f * k) * (1f - k)
+        val sc = 0.12f + 0.88f * e + pop
+        tr?.setScaleVector(Vector3(sc, sc, sc))
+
+        // 亮度:后半程才点亮(像被"看见")
+        val glow = ((k - 0.45f) / 0.55f).coerceIn(0f, 1f)
+        orbMat.setOpacity(0.75f * glow)
+        if (glow > 0f) {
+            if (root.components[PointLightComponent::class.java] == null) {
+                root.components.set(light)
+            }
+            light.intensity = 2.4f * glow
+        }
+
+        // 标签在快落位时才浮现
+        if (k > 0.8f) label?.enabled = true
+    }
+
+    fun endIntro() {
+        val tr = root.components[TransformComponent::class.java]
+        tr?.setPosition(home)
+        tr?.setScaleVector(Vector3(1f, 1f, 1f))
+        orbMat.setOpacity(0.75f)
+        root.enabled = true
+        label?.enabled = true
+        // 恢复入场前的状态:默认不点亮(用户点开才亮)
+        root.components.remove(PointLightComponent::class.java)
+    }
+
+    fun destroy() = root.destroy()
+}
+
+internal class LightClusterScene {
+    private var addEntity: ((Entity) -> Unit)? = null
+    private val clusters = mutableListOf<LightCluster>()
+    private var modelRoot: Entity? = null
+    private var modelScale = 1f
+    // 长按空白处唤出的竖向胶囊工具条
+    var dockPanel: Entity? = null
+    private var dockAttached = false
+    // 光团 id -> 照片面板实体(用于点开光团时显示照片)
+    private val photoPanels = mutableMapOf<String, Entity>()
+    // 光团 id -> 视频面板实体 / 播放器
+    private val videoPanels = mutableMapOf<String, Entity>()
+    private val videoPlayers = mutableMapOf<String, CypressMediaPlayer>()
+    private val videoPrepared = mutableMapOf<String, Boolean>() // 视频是否已 prepared
+    var appContext: android.content.Context? = null
+    // 标签面板提供者(由 HomeStage 挂载 lambda 注入,用于新建光团补挂标签)
+    var attachmentsProvider: ((String) -> Entity?)? = null
+    var videoControlPanel: Entity? = null
+
+
+    // 窗口被用户关掉时的回调(由 HomeStage 注入):让场景内容跟随窗口一起关闭,
+    // 否则会出现"窗口关了但照片还挂着、视频还在响",导致要点两次才能重新打开。
+    var onWindowClosed: ((String) -> Unit)? = null
+
+    // 把视频控制面板挂到视频面板下方(作为子实体,跟随视频的朝向;不加独立 LookAt,避免错位)
+    fun attachVideoControlToPanel() {
+        val id = VideoState.activeId.value ?: return
+        val panel = videoPanels[id] ?: return
+        val control = videoControlPanel ?: return
+        if (control.getParent() != panel) {
+            // 局部坐标:视频面板中心下方。
+            // 控制条高度从 220dp 降到 96dp(改为横排),所以偏移量也要相应减小,
+            // 否则会和视频面板之间出现一条很宽的缝。
+            control.components[TransformComponent::class.java]?.setPosition(Vector3(0f, -0.30f, 0f))
+            panel.addChild(control)
+        }
+        control.enabled = true
+    }
+
+    // 获取当前视频播放器(供 HomeStage 同步播放/暂停/音量/seek)
+    fun currentVideoPlayer(): CypressMediaPlayer? {
+        val id = VideoState.activeId.value ?: return null
+        return videoPlayers[id]
+    }
+
+    // 切换当前视频的播放/暂停(统一走 VideoState,由 HomeStage 的 LaunchedEffect 同步到 player)
+    fun toggleVideoPlay() {
+        if (VideoState.activeId.value == null) return
+        VideoState.playing.value = !VideoState.playing.value
+    }
+
+    // 背景碰撞体:承接"长按空白处"的射线(空白处没有实体,射线打空,手势不触发)
+    private var backgroundHitPlane: Entity? = null
+
+    fun bind(add: (Entity) -> Unit) {
+        addEntity = add
+        if (clusters.isEmpty()) {
+            // 用已加载的记忆(MemoryListState 已在 HomeStage 里从存档恢复)创建光团。
+            // 首次启动且无存档时这里是空列表 → 场景为空,由用户自己新建。
+            MemoryListState.memories.forEachIndexed { i, mem ->
+                val pos = positionForIndex(i)
+                val cluster = LightCluster(pos, mem)
+                add(cluster.root)
+                clusters += cluster
+                // 恢复这个光团的素材(照片/视频/音频),否则重启后只剩一个空光团
+                mem.image?.let { attachPhoto(cluster, it) }
+                mem.video?.let { attachVideo(cluster, it) }
+                mem.audio?.let { restoreAudio(cluster, mem.id, it) }
+            }
+            // 不再创建"新建"/"设置"两个固定小球:
+            // 入口统一到「长按空白处 → 竖向胶囊工具条」,场景更干净(用户要求)。
+
+            // 不可见的背景碰撞平面:只有它能让"点空白处"也能触发空间手势。
+            // 不加 ModelComponent → 不渲染;只有 Interactable + Collision,射线命中它,
+            // targetedEntity 会指向它,而它不属于任何光团/照片/视频 → 走"空白"分支。
+            //
+            // ⚠️ 用 backgroundHitPlane == null 判断,不要用 clusters.isEmpty():
+            // 场景可能是"用户删光了所有光团"的合法空状态,那时 clusters 也是空,
+            // 用 clusters 判断会重复创建多个背景平面,互相叠加遮挡。
+            if (backgroundHitPlane == null) {
+                backgroundHitPlane = Entity().apply {
+                    setName("background_hitplane")
+                    components.set(InteractableComponent())
+                    components.set(
+                        CollisionComponent(
+                            // ⚠️ 尺寸要克制:之前是 20×12×20 米(像一个巨型房间), 
+                            // 这么大的凸体在每帧射线检测里开销明显,实测拖到 18FPS。
+                            // 实际只需要遮住用户正前方的视野范围,4×3 米足够,
+                            // 厚度 0.04 米就够(只要射线能撞到一面即可)。
+                            collisionShape = listOf(
+                                ShapeResource.createBox(Vector3(4f, 3f, 0.04f)),
+                            ),
+                            physicsMaterial = PhysicsMaterialResource(),
+                        )
+                    )
+                    // 放在视线前方 2 米处:正对用户,往左右上下看也都在范围内
+                    components[TransformComponent::class.java]?.setPosition(Vector3(0f, 1.4f, -2f))
+                    // 不渲染,只做射线承接
+                }
+                add(backgroundHitPlane!!)
+                android.util.Log.i("liuguang", "background hitplane created (4x3m)")
+            }
+        }
+    }
+
+    /**
+     * 按索引算光团摆放位置。
+     * 前 5 个用原来那组分列坐标(视觉上最舒服),超过 5 个往后排一行。
+     */
+    private fun positionForIndex(i: Int): Vector3 {
+        return if (i < demoPositions.size) {
+            demoPositions[i]
+        } else {
+            val k = i - demoPositions.size
+            Vector3(-0.56f + (k % 5) * 0.28f, 1.0f, -1.5f - (k / 5) * 0.5f)
+        }
+    }
+
+    // 判断命中目标是不是"空白背景"(不是任何光团/照片/视频/模型)
+    fun isBackground(target: Entity?): Boolean {
+        val bg = backgroundHitPlane ?: return false
+        return target == bg
+    }
+
+    /**
+     * 背景碰撞平面是 20×12×20 米的大盒子,会把整个场景的射线都截断。
+     * 开场 HUD 面板在 z=-1.85,射线会先撞上这个盒子,导致「进入空间」按钮永远点不到。
+     * 所以开场期间必须把它关掉,开场结束后再打开(供"长按空白处"使用)。
+     */
+    /**
+     * 控制背景碰撞平面的位置:开场期间把它推到很远处,开场后拉回来。
+     *
+     * ⚠️ 绝对不能"禁用"它(enabled=false)。
+     * 原因是 detectSpatialPointerEvent 只在射线**命中实体**时才回调:
+     * 一旦场景里没有可命中实体,所有点击事件都收不到 ——
+     * 表现为"整屏点不动"(这是本项目最难查的 bug,已经踩过两次)。
+     *
+     * 所以开场期间不是禁用,而是挪到 30 米外:
+     * 它不再遮挡 HUD 的射线(几何判定用的 z 检查会排除它),
+     * 但仍留在场景里当"接住射线"的靶子,保证事件始终能被分发。
+     */
+    fun setBackgroundHitEnabled(enabled: Boolean) {
+        val bg = backgroundHitPlane ?: run {
+            android.util.Log.e("liuguang", "setBackgroundHitEnabled($enabled): plane is NULL")
+            return
+        }
+        val pos = if (enabled) Vector3(0f, 1.4f, -2f) else Vector3(0f, 1.4f, -30f)
+        bg.components[TransformComponent::class.java]?.setPosition(pos)
+        android.util.Log.i("liuguang", "hitplane -> enabled=$enabled pos=(${pos.x},${pos.y},${pos.z})")
+    }
+
+    /** 批量显示/隐藏所有光团(未登录时全部隐藏,保护隐私) */
+    fun setClustersVisible(visible: Boolean) {
+        clusters.forEach { it.root.enabled = visible }
+    }
+
+    // 判断目标是否是某个光团的根实体
+    fun isCluster(target: Entity): Boolean = clusters.any { it.root == target }
+
+    // 由光团实体找到记忆 id(用于长按菜单)
+    fun memoryIdOf(target: Entity): String? =
+        clusters.firstOrNull { it.root == target }?.memory?.id
+
+    // 由光团实体找到完整 Memory
+    fun memoryOf(target: Entity): Memory? =
+        clusters.firstOrNull { it.root == target }?.memory
+
+    // 判断点击目标是否是 3D 模型(或其子实体,向上找父链)
+    fun isSceneModel(target: Entity): Boolean {
+        val m = modelRoot ?: return false
+        var cur: Entity? = target
+        while (cur != null) {
+            if (cur == m) return true
+            cur = cur.getParent()
+        }
+        return false
+    }
+
+    // 判断目标是否是照片面板(或其子实体,向上找)
+    fun isPhotoPanel(target: Entity): Boolean = findPhotoPanel(target) != null
+
+    // 向上找照片面板实体(照片面板 value 是 Entity)
+    private fun findPhotoPanel(target: Entity): Entity? {
+        var cur: Entity? = target
+        while (cur != null) {
+            if (photoPanels.containsValue(cur)) return cur
+            cur = cur.getParent()
+        }
+        return null
+    }
+
+    // 照片所属的光团 id(长按照片时,弹菜单操作它)
+    fun photoOwnerId(target: Entity): String? {
+        val panel = findPhotoPanel(target) ?: return null
+        return photoPanels.entries.firstOrNull { it.value == panel }?.key
+    }
+
+    // 缩放照片(捏合)
+    fun scalePhoto(target: Entity, scaleValue: Float) {
+        val panel = findPhotoPanel(target) ?: return
+        val t = panel.components[TransformComponent::class.java] ?: return
+        val cur = t.scaleVector
+        val s = (cur.x * scaleValue).coerceIn(0.2f, 6f)
+        t.setScaleVector(Vector3(s, s, s))
+    }
+
+    // 拖动照片
+    fun movePhoto(target: Entity, dxPx: Float, dyPx: Float, dzPx: Float) {
+        val panel = findPhotoPanel(target) ?: return
+        val t = panel.components[TransformComponent::class.java] ?: return
+        val p = t.position
+        val f = 0.0004f
+        t.setPosition(Vector3(p.x + dxPx * f, p.y - dyPx * f, p.z + dzPx * f))
+    }
+
+    // 按光团 id 显示/隐藏照片
+    fun setPhotoVisible(id: String, visible: Boolean) {
+        photoPanels[id]?.enabled = visible
+    }
+
+    // 判断目标是否是视频面板(或其子实体)
+    fun isVideoPanel(target: Entity): Boolean = findVideoPanel(target) != null
+
+    private fun findVideoPanel(target: Entity): Entity? {
+        var cur: Entity? = target
+        while (cur != null) {
+            if (videoPanels.containsValue(cur)) return cur
+            cur = cur.getParent()
+        }
+        return null
+    }
+
+    // 拖动视频
+    fun moveVideo(target: Entity, dxPx: Float, dyPx: Float, dzPx: Float) {
+        val panel = findVideoPanel(target) ?: return
+        val t = panel.components[TransformComponent::class.java] ?: return
+        val p = t.position
+        val f = 0.0004f
+        t.setPosition(Vector3(p.x + dxPx * f, p.y - dyPx * f, p.z + dzPx * f))
+    }
+
+    // 缩放视频(捏合)
+    fun scaleVideo(target: Entity, scaleValue: Float) {
+        val panel = findVideoPanel(target) ?: return
+        val t = panel.components[TransformComponent::class.java] ?: return
+        val cur = t.scaleVector
+        val s = (cur.x * scaleValue).coerceIn(0.2f, 6f)
+        t.setScaleVector(Vector3(s, s, s))
+    }
+
+    // 关闭 3D 模型
+    fun closeSceneModel() {
+        modelRoot?.enabled = false
+    }
+
+    // 演示光团的标签挂载
+    fun attachLabel(index: Int, label: Entity) {
+        val cluster = clusters.getOrNull(index) ?: return
+        // 幂等:已有父节点且就是该光团,不重复挂
+        val existingParent = label.getParent()
+        if (existingParent == cluster.root) return
+        label.components[TransformComponent::class.java]?.setPosition(Vector3(0f, 0.12f, 0f))
+        // 标签始终面向观察者(billboard)
+        label.components.set(LookAtComponent().apply { setViewerAsTarget() })
+        cluster.root.addChild(label)
+        cluster.label = label
+    }
+
+    fun attachSceneModel(root: Entity) {
+        val add = addEntity ?: return
+        root.components.set(InteractableComponent())
+        root.components.set(
+            CollisionComponent(
+                collisionShape = listOf(ShapeResource.createBox(Vector3(1f, 1f, 1f))),
+                physicsMaterial = PhysicsMaterialResource(),
+            )
+        )
+        root.components[TransformComponent::class.java]?.setPosition(Vector3(0.7f, 1.0f, -1.8f))
+        root.components[TransformComponent::class.java]?.setScaleVector(Vector3(0.1f, 0.1f, 0.1f))
+        root.enabled = false
+        add(root)
+        modelRoot = root
+    }
+
+    fun moveModel(dxPx: Float, dyPx: Float, dzPx: Float) {
+        val root = modelRoot ?: return
+        if (!root.enabled) return
+        val t = root.components[TransformComponent::class.java] ?: return
+        val p = t.position
+        val f = 0.0004f
+        t.setPosition(Vector3(p.x + dxPx * f, p.y - dyPx * f, p.z + dzPx * f))
+    }
+
+    // 拖动光团(按实体),实现"想放哪拖到哪"
+    fun moveCluster(target: Entity, dxPx: Float, dyPx: Float, dzPx: Float) {
+        val cluster = clusters.firstOrNull { it.root == target } ?: return
+        val t = cluster.root.components[TransformComponent::class.java] ?: return
+        val p = t.position
+        val f = 0.0004f
+        t.setPosition(Vector3(p.x + dxPx * f, p.y - dyPx * f, p.z + dzPx * f))
+    }
+
+    fun scaleModel(scaleValue: Float) {
+        val root = modelRoot ?: return
+        if (!root.enabled) return
+        modelScale = (modelScale * scaleValue).coerceIn(0.05f, 30f)
+        root.components[TransformComponent::class.java]?.setScaleVector(Vector3(modelScale, modelScale, modelScale))
+    }
+
+    /** 加载光团的音频(新建和重启恢复都走这里,避免两份逻辑) */
+    private fun restoreAudio(cluster: LightCluster, id: String, audio: String) {
+        try {
+            val a = AudioResource.load("audio_$id", "asset://$audio", LoadType.FROM_ASSETS)
+            val controller = cluster.root.playAudio(a)
+            controller.setLoop(true)
+            controller.setVolume(AudioState.volume.value)
+            controller.pause() // 先暂停,等用户点播放
+            AudioState.controllers[id] = controller
+        } catch (e: Exception) {
+            android.util.Log.e("liuguang", "loadAudio failed: ${e.message}")
+        }
+    }
+
+    // 新建光团:标题 + 内容 + 素材自由组合
+    fun createMemory(titleText: String, contentText: String, nameText: String, image: String?, audio: String?, model: String?, video: String?) {
+        val add = addEntity ?: return
+        val id = "u" + (System.currentTimeMillis() % 100000)
+        val title = titleText
+        val quote = contentText
+        val name = nameText
+        val time = if (title.isEmpty() && contentText.isEmpty()) "" else "刚刚"
+        val memory = Memory(id, title, time, quote, name = name, image = image, audio = audio, model = model, video = video)
+        MemoryListState.memories.add(memory)
+        // 位置按当前已有数量错开
+        val position = positionForIndex(clusters.size)
+        val cluster = LightCluster(position, memory)
+        add(cluster.root)
+        clusters += cluster
+        if (image != null) {
+            attachPhoto(cluster, image)
+        }
+        if (video != null) {
+            attachVideo(cluster, video)
+        }
+        if (audio != null) {
+            restoreAudio(cluster, id, audio)
+        }
+        // 关键:新建后立刻落盘,否则重启就丢
+        persistToStorage()
+        // 新光团的标签由 HomeStage 里的 LaunchedEffect(memories.size) 在下一帧补挂
+    }
+
+    /** 把当前记忆列表落盘(增删改后都要调) */
+    private fun persistToStorage() {
+        val ctx = appContext ?: return
+        MemoryListState.persist(ctx)
+    }
+
+    // 在光团旁显示一张照片(3D 贴图平面,独立加到场景根,默认隐藏,点开光团才显示)
+    private fun attachPhoto(cluster: LightCluster, imagePath: String) {
+        try {
+            val add = addEntity ?: return
+            // 绝对路径(file)用 FROM_STORAGE;assets 相对路径用 FROM_ASSETS
+            val isStorage = imagePath.startsWith("/") || imagePath.startsWith("file:")
+            val tex = if (isStorage) {
+                TextureResource.load(imagePath, LoadType.FROM_STORAGE)
+            } else {
+                TextureResource.load(imagePath, LoadType.FROM_ASSETS)
+            }
+            val mat = UnlitMaterial.create().apply {
+                setBaseColor(Color4.WHITE)
+                setBaseColorTexture(tex)
+            }
+            val mesh = MeshResource.createPlane(0.6f, 0.4f, 0.0f)
+            val panel = Entity().apply {
+                setName("photo_panel")
+                components.set(ModelComponent(mesh, mat))
+                components.set(InteractableComponent())
+                components.set(
+                    CollisionComponent(
+                        collisionShape = listOf(ShapeResource.createBox(Vector3(0.6f, 0.4f, 0.02f))),
+                        physicsMaterial = PhysicsMaterialResource(),
+                    )
+                )
+                // 始终面向观察者(billboard)
+                components.set(LookAtComponent().apply { setViewerAsTarget() })
+                // 默认隐藏,点开光团才显示
+                enabled = false
+            }
+            // 照片独立加到场景根,位置 = 光团位置 + 上方偏左(错开视频)
+            val clusterPos = cluster.root.components[TransformComponent::class.java]?.position ?: Vector3.ZERO
+            panel.components[TransformComponent::class.java]?.setPosition(
+                Vector3(clusterPos.x - 0.4f, clusterPos.y + 0.22f, clusterPos.z + 0.05f)
+            )
+            add(panel)
+            photoPanels[cluster.memory.id] = panel
+        } catch (e: Exception) {
+            android.util.Log.e("liuguang", "attachPhoto failed: ${e.message}")
+        }
+    }
+
+    // 在光团旁显示一段视频(3D 平面,CypressMediaPlayer + VideoPlayerComponent)
+    // VideoMaterial 构造器在 Kotlin metadata 里是 internal,字节码 public → 用反射创建绕过限制
+    private fun attachVideo(cluster: LightCluster, videoPath: String) {
+        val TAG = "liuguang"
+        try {
+            val add = addEntity ?: return
+            val player = CypressMediaPlayer()
+            // 注册回调:onPrepared 里标记已准备好
+            player.registerCypressMediaPlayerCallback(object : CypressMediaPlayerCallback {
+                override fun onPrepared() {
+                    videoPrepared[cluster.memory.id] = true
+                    VideoState.durationMs.value = player.getDuration()
+                    // 如果光团已打开,自动开始播放
+                    if (MemoryState.openIds.value.contains(cluster.memory.id)) {
+                        player.play()
+                        VideoState.playing.value = true
+                    }
+                }
+                override fun onStarted() {}
+                override fun onPaused() {}
+                override fun onStopped() {}
+                override fun onCompleted() {}
+                override fun onSeekToCompleted() {
+                    // 不在这里覆盖 positionMs(getCurrentPosition 可能还是旧值),等 seek 桥接的兜底延迟恢复
+                }
+                override fun onError(error: com.pico.spatial.core.ecs.video.CypressMediaPlayerErrorCode) {
+                    android.util.Log.e(TAG, "video onError: $error")
+                }
+                override fun onVideoSizeChanged(width: Int, height: Int) {}
+            })
+            val url = if (videoPath.startsWith("videos/")) videoPath else videoPath.removePrefix("asset://")
+            // 用 AssetFileDescriptor 加载 assets 里的视频(asset:// 协议 CypressMediaPlayer 不支持,报 ERROR_IO)
+            val ctx = appContext
+            if (ctx != null && url.startsWith("videos/")) {
+                val afd = ctx.assets.openFd(url)
+                player.setDataSource(afd)
+                afd.close()
+            } else {
+                player.setDataSource(url)
+            }
+            player.setLoop(true)
+            player.setVolume(0.8f)
+            videoPrepared[cluster.memory.id] = false
+            player.prepareAsync()
+
+            // 视频面板网格:用官方专用的 createVideoPanel,自带圆角(0.02m),
+            // 比 createPlane 的直角更精致,且是官方推荐的视频面板网格。
+            val mesh = MeshResource.createVideoPanel(0.9f, 0.5f, 0.02f)
+            // VideoMaterial:官方 4 参构造器(SDK 6.3.4 字节码中 public)。
+            // 之前以为它是 internal 所以用了 Java 反射 + toGlobal(),
+            // 参照官方 SpatialVideo 示例后确认可以直接构造,代码从 20 行降到 1 行。
+            val material = VideoMaterial(
+                BlendingMode.OPAQUE,          // 视频不透明
+                VideoDimensionMode.MONO,      // 普通 2D 视频(立体视频可用 SIDE_BY_SIDE)
+                MaterialCullingMode.BACK,     // 背面剔除(正面可见)
+                Color4.BLACK,                 // 背景色
+            )
+            val entity = Entity().apply {
+                setName("video_panel")
+                components.set(VideoPlayerComponent(player, mesh, material))
+                components.set(InteractableComponent())
+                components.set(
+                    CollisionComponent(
+                        collisionShape = listOf(ShapeResource.createBox(Vector3(0.9f, 0.5f, 0.02f))),
+                        physicsMaterial = PhysicsMaterialResource(),
+                    )
+                )
+                components.set(LookAtComponent().apply { setViewerAsTarget() })
+                enabled = false // 默认隐藏,点开光团才显示
+            }
+            val clusterPos = cluster.root.components[TransformComponent::class.java]?.position ?: Vector3.ZERO
+            entity.components[TransformComponent::class.java]?.setPosition(
+                Vector3(clusterPos.x + 0.7f, clusterPos.y + 0.25f, clusterPos.z + 0.05f)
+            )
+            add(entity)
+            videoPanels[cluster.memory.id] = entity
+            videoPlayers[cluster.memory.id] = player
+        } catch (e: Exception) {
+            android.util.Log.e(TAG, "attachVideo FAILED: ${e.message}")
+            e.printStackTrace()
+        }
+    }
+
+    // 无文字光团:点它切换内容呈现(照片+音频+3D 一起),不弹窗
+    fun toggleContent(target: Entity) {
+        val cluster = clusters.firstOrNull { it.root == target } ?: return
+        val id = cluster.memory.id
+        val isOpen = MemoryState.openIds.value.contains(id)
+        setClusterOpen(cluster, !isOpen)
+    }
+
+    // 按光团 id 切换内容显示(点照片时用):真 toggle,不是只能关
+    fun toggleContentById(id: String) {
+        val cluster = clusters.firstOrNull { it.memory.id == id } ?: return
+        val isOpen = MemoryState.openIds.value.contains(id)
+        setClusterOpen(cluster, !isOpen)
+    }
+
+    // 按光团 id 关闭场景内容(窗口被关掉时调用,让窗口与场景状态保持一致)
+    // 幂等:本来就没开就什么都不做,避免"先手动关 + 窗口监听再关一次"的重复执行
+    fun closeContentById(id: String) {
+        if (!MemoryState.openIds.value.contains(id)) return
+        val cluster = clusters.firstOrNull { it.memory.id == id } ?: return
+        setClusterOpen(cluster, false)
+    }
+
+    // 核心:设置光团开/关(照片显示 + 视频播放 + 3D 显示 + 光团点亮;音频由窗口按钮手动控制,不自动播)
+    private fun setClusterOpen(cluster: LightCluster, open: Boolean) {
+        val id = cluster.memory.id
+        if (open) {
+            // 视频是全局单例(只有一套控制面板),先关掉上一个视频光团,否则两个视频会同时播放且无法暂停前一个
+            val prev = VideoState.activeId.value
+            if (prev != null && prev != id) {
+                clusters.firstOrNull { it.memory.id == prev }?.let { setClusterOpen(it, false) }
+            }
+            MemoryState.openIds.value = MemoryState.openIds.value + id
+            cluster.setLit(true)
+            // 照片显示
+            if (cluster.memory.image != null) photoPanels[id]?.enabled = true
+            // 视频显示 + 播放(prepared 才 play)
+            if (cluster.memory.video != null) {
+                videoPanels[id]?.enabled = true
+                val p = videoPlayers[id]
+                // 设置视频控制状态
+                VideoState.activeId.value = id
+                VideoState.durationMs.value = p?.getDuration() ?: 0L
+                VideoState.volume.value = 0.8f
+                // 挂视频控制面板
+                attachVideoControlToPanel()
+                if (p != null && videoPrepared[id] == true) {
+                    try {
+                        p.play()
+                        VideoState.playing.value = true
+                    } catch (e: Exception) {
+                        android.util.Log.e("liuguang", "video play failed: ${e.message}")
+                    }
+                }
+            }
+            // 3D 显示
+            if (cluster.memory.model != null) modelRoot?.enabled = true
+            // 音频不自动播,由窗口里的播放按钮控制
+        } else {
+            MemoryState.openIds.value = MemoryState.openIds.value - id
+            cluster.setLit(false)
+            // 照片隐藏
+            if (cluster.memory.image != null) photoPanels[id]?.enabled = false
+            // 视频隐藏 + 停止
+            if (cluster.memory.video != null) {
+                videoPanels[id]?.enabled = false
+                videoPlayers[id]?.pause()
+                VideoState.activeId.value = null
+                VideoState.playing.value = false
+                videoControlPanel?.enabled = false
+            }
+            // 音频停止
+            AudioState.controllers[id]?.stop()
+            AudioState.playingIds.value = AudioState.playingIds.value - id
+            AudioState.positions.remove(id)
+            AudioState.durations.remove(id)
+            AudioState.setSeeking(id, false)
+            // 3D 隐藏
+            if (cluster.memory.model != null) modelRoot?.enabled = false
+        }
+    }
+
+    fun toggleMemory(target: Entity, onToggle: (Memory, Int, Boolean) -> Unit) {
+        val cluster = clusters.firstOrNull { it.root == target } ?: return
+        val id = cluster.memory.id
+        val index = MemoryListState.memories.indexOfFirst { it.id == id }
+        if (index < 0) return
+        val isOpen = MemoryState.openIds.value.contains(id)
+        setClusterOpen(cluster, !isOpen)
+        onToggle(cluster.memory, index, !isOpen)
+    }
+
+    // 删除指定记忆的光团 + 从列表移除
+    fun deleteMemory(id: String) {
+        val cluster = clusters.firstOrNull { it.memory.id == id } ?: return
+        removeCluster(cluster)
+    }
+
+    // 重命名光团:更新 Memory.name(标签显示)
+    fun renameMemory(id: String, newName: String) {
+        val idx = MemoryListState.memories.indexOfFirst { it.id == id }
+        if (idx < 0) return
+        val old = MemoryListState.memories[idx]
+        val updated = old.copy(name = newName)
+        MemoryListState.memories[idx] = updated
+        // 同步更新 cluster.memory 引用,保证后续判断(title/name)一致
+        clusters.firstOrNull { it.memory.id == id }?.memory = updated
+        // 改名也要落盘,否则重启后名字回到旧值
+        persistToStorage()
+    }
+
+    // 按实体删除(长按光团)
+    fun deleteMemory(target: Entity) {
+        val cluster = clusters.firstOrNull { it.root == target } ?: return
+        removeCluster(cluster)
+    }
+
+    private fun removeCluster(cluster: LightCluster) {
+        cluster.root.destroy()
+        clusters.remove(cluster)
+        MemoryListState.memories.removeAll { it.id == cluster.memory.id }
+        MemoryState.openIds.value = MemoryState.openIds.value - cluster.memory.id
+        // 删除也要落盘,否则重启后被删的光团会"复活"
+        persistToStorage()
+        if (cluster.memory.model != null) modelRoot?.enabled = false
+        // 删除照片面板
+        photoPanels.remove(cluster.memory.id)?.destroy()
+        // 删除视频面板和播放器
+        videoPanels.remove(cluster.memory.id)?.destroy()
+        videoPlayers.remove(cluster.memory.id)?.close()
+        // 删除时停掉它自己的音频
+        AudioState.controllers.remove(cluster.memory.id)?.let { c ->
+            c.stop()
+            c.close()
+        }
+        AudioState.playingIds.value = AudioState.playingIds.value - cluster.memory.id
+    }
+
+    fun animate() {
+        // 开场期间光团的飞行/落位由 updateIntro 驱动,跳过常规呼吸
+        if (introActive) return
+        clusters.forEach { it.animate() }
+    }
+
+    // ---- 开场:光团飞入 / 落位 ----
+    private var introActive = false
+
+    /** 入场前把光团藏起来、缩小,等开场把它们一颗颗送出来 */
+    fun beginIntro() {
+        introActive = true
+        clusters.forEachIndexed { i, c ->
+            c.beginIntro()
+        }
+        // 开场期间收起工具条
+        hideDock()
+        DockState.appear.value = 0f
+        // 关键:关掉背景碰撞平面,否则它会截断射线,导致「进入空间」按钮永远点不到
+        setBackgroundHitEnabled(false)
+    }
+
+    fun updateIntro(t: Float) {
+        clusters.forEachIndexed { i, c -> c.updateIntro(t, i) }
+    }
+
+    fun endIntro() {
+        introActive = false
+        clusters.forEach { it.endIntro() }
+        // 开场结束,恢复背景碰撞平面(供"长按空白处"唤出工具条)
+        setBackgroundHitEnabled(true)
+    }
+
+    /**
+     * 彻底销毁场景。
+     *
+     * ⚠️ 这是「返回主界面卡死」的关键修复点。
+     * 以前只清了 clusters 和 modelRoot,留下大量残留:
+     * - backgroundHitPlane(20×12×20 米的隐形碰撞盒)没销毁 →
+     *   如果同一个 scene 实例被复用,射线会一直被它截住;
+     * - addEntity 回调没清空 → 旧组合的 content 引用被持有;
+     * - dockPanel / photoPanels / videoPanels 没清 → 悬空引用。
+     *
+     * 现在全部清干净,保证 next 次进入是全新状态。
+     */
+    fun destroy() {
+        clusters.forEach { runCatching { it.destroy() } }
+        clusters.clear()
+        modelRoot?.let { runCatching { it.destroy() } }
+        modelRoot = null
+        // 隐形碰撞面必须销毁(不能只 disable,它体积巨大,残留会挡住一切射线)
+        backgroundHitPlane?.let { runCatching { it.destroy() } }
+        backgroundHitPlane = null
+        // 工具条面板同样清掉
+        dockPanel = null
+        dockAttached = false
+        lastDockScale = -1f
+        // 照片 / 视频面板与播放器
+        photoPanels.values.forEach { runCatching { it.destroy() } }
+        photoPanels.clear()
+        videoPanels.values.forEach { runCatching { it.destroy() } }
+        videoPanels.clear()
+        videoPlayers.values.forEach { runCatching { it.close() } }
+        videoPlayers.clear()
+        videoPrepared.clear()
+        videoControlPanel = null
+        // 断开所有外部回调,避免旧实例被引用
+        addEntity = null
+        attachmentsProvider = null
+        onWindowClosed = null
+        appContext = null
+    }
+}
