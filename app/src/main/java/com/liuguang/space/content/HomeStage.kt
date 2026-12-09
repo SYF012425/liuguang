@@ -104,7 +104,37 @@ data class Memory(
     val audio: String? = null,
     val model: String? = null,
     val video: String? = null,
-)
+    /**
+     * 光团在空间里的世界坐标。
+     *
+     * ⚠️ 这是「留光」最核心的数据之一：光团必须留在它真实发生的地方。
+     * 之前这里没有坐标，位置靠"创建顺序"推算 —— 用户把光团拖到床边，
+     * 重启后它会回到默认的排排站位置，等于位置信息全丢了。
+     *
+     * 为什么用"世界坐标"而不是 Spatial Anchor：
+     * Stage 的坐标系原点是**用户脚下**，换位置/重新校准后原点会变，
+     * 严格来说世界坐标不是绝对稳定的。官方推荐用 `WorldTrackingManager`
+     * 的空间锚点（存 UUID，重启后 loadAnchor 找回真实位置）。
+     *
+     * 当前策略(2026-12-10 用户决定)：
+     *   先存世界坐标兜底（单房间演示足够），
+     *   12/13 真机测试后再补空间锚点，届时用 anchorUuid 字段。
+     *
+     * null 表示"还没有位置记录"（旧数据或新建时未设置），
+     * 此时由 [defaultPositionFor] 按创建顺序给一个默认位置。
+     */
+    val posX: Float? = null,
+    val posY: Float? = null,
+    val posZ: Float? = null,
+) {
+    /** 打包成 Vector3；任一坐标为 null 就返回 null */
+    fun position(): Vector3? {
+        val x = posX ?: return null
+        val y = posY ?: return null
+        val z = posZ ?: return null
+        return Vector3(x, y, z)
+    }
+}
 
 private val demoMemories = listOf(
     Memory("m1", "天台夕阳", "2026 年 12 月 · 天台的最后一点夕阳", "「有些瞬间,只在某个地方发生。」", model = "2026_12_6.glb"),
@@ -236,6 +266,12 @@ internal object DockControl {
     var debugCreate: (() -> Unit)? = null
     var debugSettings: (() -> Unit)? = null
     var debugProfile: (() -> Unit)? = null
+    /**
+     * 调试专用:直接创建一个测试光团(带一个序号后缀的名字)。
+     * 由 LaunchActivity 的 DEBUG_CREATE_MEMORY 广播触发,
+     * 用于在模拟器上自动化验证"位置持久化"是否生效。
+     */
+    var debugCreateFromBroadcast: ((String) -> Unit)? = null
 }
 
 // 注:工具条已改为 WindowContainer("dock_window") 实现,
@@ -378,6 +414,17 @@ fun HomeStage() {
         dockShown = false
         navigator.closeWindowContainer("dock_window")
         navigator.openWindowContainer("me_window")
+    }
+
+    // 调试:广播直接建一个测试光团(用于自动化验证位置持久化)
+    DockControl.debugCreateFromBroadcast = { suffix ->
+        scene.createMemory(
+            titleText = "测试光团$suffix",
+            contentText = "用于验证位置是否落盘",
+            nameText = "测试$suffix",
+            image = null, audio = null, model = null, video = null,
+        )
+        android.util.Log.i("liuguang", "broadcast created memory: 测试光团$suffix")
     }
 
     DisposableEffect(Unit) {
@@ -749,7 +796,14 @@ fun HomeStage() {
                     when {
                         scene.isVideoPanel(target) -> scene.moveVideo(target, value.dragAmount.x, value.dragAmount.y, value.dragAmount.z)
                         scene.isPhotoPanel(target) -> scene.movePhoto(target, value.dragAmount.x, value.dragAmount.y, value.dragAmount.z)
-                        scene.isCluster(target) -> scene.moveCluster(target, value.dragAmount.x, value.dragAmount.y, value.dragAmount.z)
+                        scene.isCluster(target) -> {
+                            scene.moveCluster(target, value.dragAmount.x, value.dragAmount.y, value.dragAmount.z)
+                            // ★ 拖动光团后把新坐标记下来(否则重启后回到原处)。
+                            //   拖动是高频事件,不能每帧都写 SharedPreferences,
+                            //   所以用"标记脏 + 松开时统一落盘"的方式:
+                            //   这里只标记,真正的落盘在拖动手势结束时做。
+                            scene.markClusterMoved(target)
+                        }
                     }
                 }
             }
@@ -1795,11 +1849,20 @@ internal class LightClusterScene {
 
     fun bind(add: (Entity) -> Unit) {
         addEntity = add
+        android.util.Log.i(
+            "liuguang",
+            "scene.bind: clusters=${clusters.size} memories=${MemoryListState.memories.size}",
+        )
         if (clusters.isEmpty()) {
             // 用已加载的记忆(MemoryListState 已在 HomeStage 里从存档恢复)创建光团。
             // 首次启动且无存档时这里是空列表 → 场景为空,由用户自己新建。
+            android.util.Log.i("liuguang", "bind: creating clusters for ${MemoryListState.memories.size} memories")
             MemoryListState.memories.forEachIndexed { i, mem ->
-                val pos = positionForIndex(i)
+                // ★ 优先用**存档里保存的世界坐标**,这样用户把光团拖到哪里,
+                //   重启后它还在那里 —— 这是「留光」的核心体验。
+                //   只有旧数据(没有坐标)才退回"按索引排排站"的默认位置。
+                val pos = mem.position() ?: positionForIndex(i)
+                android.util.Log.i("liuguang", "bind: cluster $i id=${mem.id} pos=(${pos.x},${pos.y},${pos.z}) fromSaved=${mem.position() != null}")
                 val cluster = LightCluster(pos, mem)
                 add(cluster.root)
                 clusters += cluster
@@ -1808,6 +1871,7 @@ internal class LightClusterScene {
                 mem.video?.let { attachVideo(cluster, it) }
                 mem.audio?.let { restoreAudio(cluster, mem.id, it) }
             }
+            android.util.Log.i("liuguang", "bind: clusters created = ${clusters.size}")
             // 不再创建"新建"/"设置"两个固定小球:
             // 入口统一到「长按空白处 → 竖向胶囊工具条」,场景更干净(用户要求)。
 
@@ -2070,10 +2134,16 @@ internal class LightClusterScene {
         val quote = contentText
         val name = nameText
         val time = if (title.isEmpty() && contentText.isEmpty()) "" else "刚刚"
-        val memory = Memory(id, title, time, quote, name = name, image = image, audio = audio, model = model, video = video)
-        MemoryListState.memories.add(memory)
-        // 位置按当前已有数量错开
+        // ⚠️ 先把位置算出来,再写进 Memory。
+        // 之前是"位置不落盘、靠创建顺序推算",导致用户拖到哪个位置重启后全丢。
+        // 现在坐标随 Memory 一起存,重启后能回到原处。
         val position = positionForIndex(clusters.size)
+        val memory = Memory(
+            id, title, time, quote, name = name,
+            image = image, audio = audio, model = model, video = video,
+            posX = position.x, posY = position.y, posZ = position.z,
+        )
+        MemoryListState.memories.add(memory)
         val cluster = LightCluster(position, memory)
         add(cluster.root)
         clusters += cluster
@@ -2089,6 +2159,60 @@ internal class LightClusterScene {
         // 关键:新建后立刻落盘,否则重启就丢
         persistToStorage()
         // 新光团的标签由 HomeStage 里的 LaunchedEffect(memories.size) 在下一帧补挂
+    }
+
+    /**
+     * 光团被拖动后,把新坐标写回 [MemoryListState.memories] 并落盘。
+     *
+     * 为什么需要:用户拖动光团"想放哪就放哪",这个位置必须存下来,
+     * 否则重启后光团回到默认位 —— 那"把光团留在真实位置"就失去意义了。
+     *
+     * ⚠️ 性能考虑:拖动是高频事件(每帧都可能触发),
+     * 不能每帧都写 SharedPreferences(会明显卡顿)。
+     * 所以拆成两步:
+     *   - [markClusterMoved]:拖动中只标记"脏了",不落盘
+     *   - [flushClusterPosition]:真正写盘,由延迟任务在拖动停下后触发
+     */
+    private val movedClusters = mutableSetOf<Entity>()
+    private var flushScheduled = false
+
+    /** 拖动中调用:只标记,不落盘 */
+    fun markClusterMoved(target: Entity) {
+        movedClusters.add(target)
+        if (flushScheduled) return
+        flushScheduled = true
+        // 400ms 后再落盘:覆盖"持续拖动"的过程,避免每帧写盘;
+        // 用户松手后最多 400ms 内位置就存好了。
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+            flushScheduled = false
+            flushClusterPositions()
+        }, 400L)
+    }
+
+    /** 把所有移动过的光团坐标一次性写回 + 落盘 */
+    private fun flushClusterPositions() {
+        if (movedClusters.isEmpty()) return
+        var changed = false
+        movedClusters.forEach { target ->
+            val cluster = clusters.firstOrNull { it.root == target } ?: return@forEach
+            val p = cluster.root.components[TransformComponent::class.java]?.position ?: return@forEach
+            val idx = MemoryListState.memories.indexOfFirst { it.id == cluster.memory.id }
+            if (idx < 0) return@forEach
+            val old = MemoryListState.memories[idx]
+            if (old.posX == p.x && old.posY == p.y && old.posZ == p.z) return@forEach
+            MemoryListState.memories[idx] = old.copy(posX = p.x, posY = p.y, posZ = p.z)
+            cluster.memory = MemoryListState.memories[idx]
+            android.util.Log.i("liuguang", "pos saved: ${old.id} -> (${p.x},${p.y},${p.z})")
+            changed = true
+        }
+        movedClusters.clear()
+        if (changed) persistToStorage()
+    }
+
+    /** 立即保存某个光团的当前位置(用于"确认放置"这类一次性场景) */
+    fun persistClusterPosition(target: Entity) {
+        movedClusters.add(target)
+        flushClusterPositions()
     }
 
     /** 把当前记忆列表落盘(增删改后都要调) */

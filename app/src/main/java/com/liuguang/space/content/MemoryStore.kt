@@ -14,8 +14,16 @@ import org.json.JSONObject
  * - 用 SharedPreferences 而不是 Room/DataStore:只需要存几十条记录,
  *   引数据库会增加编译依赖和启动开销,不值得。
  * - JSON 手写而不是 kotlinx.serialization:避免加 Gradle 插件,保持构建简单。
- * - 存的是 Memory 的全部字段(含素材路径),但不存 3D 坐标 —— 位置由创建顺序推算,
- *   这样布局逻辑改动时不会出现历史数据位置错乱。
+ *
+ * ⚠️ 关于位置(2026-12-10 起):
+ * **必须存世界坐标**。之前注释写着"不存 3D 坐标,位置由创建顺序推算",
+ * 结果用户把光团拖到床边、重启后又回到排排站的默认位 —— 位置信息全丢,
+ * 而"光团留在真实发生的地方"正是「留光」的核心卖点。
+ * 现在存 posX/posY/posZ;旧数据没有这三个字段时读出来是 null,
+ * 由 UI 层用默认位置兜底,不会崩。
+ *
+ * 后续(真机测试后):再加 anchorUuid 字段,
+ * 用 WorldTrackingManager 的空间锚点做真正的"真实世界绑定"。
  */
 internal object MemoryStore {
     private const val FILE = "liuguang_memories"
@@ -42,6 +50,10 @@ internal object MemoryStore {
                             audio = o.optStringOrNull("audio"),
                             model = o.optStringOrNull("model"),
                             video = o.optStringOrNull("video"),
+                            // 位置:旧存档没有这三个字段 -> null(由 UI 层兜底)
+                            posX = o.optFloatOrNull("posX"),
+                            posY = o.optFloatOrNull("posY"),
+                            posZ = o.optFloatOrNull("posZ"),
                         )
                     )
                 }
@@ -68,6 +80,10 @@ internal object MemoryStore {
                         put("audio", m.audio ?: JSONObject.NULL)
                         put("model", m.model ?: JSONObject.NULL)
                         put("video", m.video ?: JSONObject.NULL)
+                        // 位置:没有就写 null,读到时会变成 null
+                        put("posX", m.posX ?: JSONObject.NULL)
+                        put("posY", m.posY ?: JSONObject.NULL)
+                        put("posZ", m.posZ ?: JSONObject.NULL)
                     }
                 )
             }
@@ -86,5 +102,12 @@ internal object MemoryStore {
         if (isNull(key)) return null
         val v = optString(key, "")
         return if (v.isEmpty()) null else v
+    }
+
+    /** 读取可空 Float:缺失或 JSON null 都返回 null */
+    private fun JSONObject.optFloatOrNull(key: String): Float? {
+        if (isNull(key) || !has(key)) return null
+        val d = optDouble(key, Double.NaN)
+        return if (d.isNaN()) null else d.toFloat()
     }
 }

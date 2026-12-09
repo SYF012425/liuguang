@@ -52,6 +52,14 @@ class LaunchActivity : SpatialLaunchActivity() {
                         com.liuguang.space.content.AuthState.currentUser.value ?: "__debug__"
                     com.liuguang.space.content.IntroControl.confirm?.invoke()
                 }
+                "com.liuguang.DEBUG_CREATE_MEMORY" -> {
+                    // 调试专用:直接创建一个测试光团(跳过新建窗口的输入流程)。
+                    // 用途:在模拟器上自动化验证"位置是否真的存下来了"。
+                    // 用法:adb shell am broadcast -a com.liuguang.DEBUG_CREATE_MEMORY
+                    val n = (System.currentTimeMillis() % 10000).toString()
+                    android.util.Log.i("liuguang", "DEBUG_CREATE_MEMORY received")
+                    com.liuguang.space.content.DockControl.debugCreateFromBroadcast?.invoke(n)
+                }
             }
         }
     }
@@ -78,6 +86,11 @@ class LaunchActivity : SpatialLaunchActivity() {
         registerReceiver(
             debugReceiver,
             IntentFilter("com.liuguang.DEBUG_ENTER"),
+            Context.RECEIVER_EXPORTED,
+        )
+        registerReceiver(
+            debugReceiver,
+            IntentFilter("com.liuguang.DEBUG_CREATE_MEMORY"),
             Context.RECEIVER_EXPORTED,
         )
     }
