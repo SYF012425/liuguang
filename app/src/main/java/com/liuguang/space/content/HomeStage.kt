@@ -126,6 +126,18 @@ data class Memory(
     val posX: Float? = null,
     val posY: Float? = null,
     val posZ: Float? = null,
+    /**
+     * 是否公开给其他人看。
+     *
+     * 「留光」的核心诉求(用户原话):
+     *   "光团可以算作每个人的隐私,有能给别人看的,也有不想被别人看见的隐私"
+     *
+     * true  = 公开:别人走到这个位置也能看见并点开这团光
+     * false = 私密(默认):只有自己登录后能看见
+     *
+     * 默认 false —— 隐私优先,用户不主动选就按最私密处理。
+     */
+    val isPublic: Boolean = false,
 ) {
     /** 打包成 Vector3；任一坐标为 null 就返回 null */
     fun position(): Vector3? {
@@ -216,6 +228,22 @@ object CreateState {
     val naming = mutableStateOf(false) // 是否进入"命名"步骤
     val pending = mutableStateOf(false)
     val renameTargetId = mutableStateOf<String?>(null) // 非空=重命名模式,值为目标记忆 id
+    /**
+     * 公开 / 私密。
+     *
+     * 默认 false(私密)—— 隐私优先,用户不主动选就按最私密处理。
+     * 新建和「修改」共用这个字段:进入修改模式时会先预填原值。
+     */
+    val isPublic = mutableStateOf(false)
+    /**
+     * 非空 = 编辑已有光团(而不是新建)。
+     * 值为目标记忆 id。
+     *
+     * 用来区分两种模式:
+     *   null    → 新建:点「创建」会 createMemory
+     *   非 null → 修改:点「保存」会 updateMemory(保留 id 和位置)
+     */
+    val editTargetId = mutableStateOf<String?>(null)
 }
 
 // 长按光团弹出的菜单:记录目标记忆 id(以及是否要删除/修改/重命名)
@@ -411,6 +439,9 @@ fun HomeStage() {
         CreateState.video.value = null
         CreateState.naming.value = false
         CreateState.renameTargetId.value = null
+        // 新建时清空编辑模式与可见性(默认私密)
+        CreateState.editTargetId.value = null
+        CreateState.isPublic.value = false
         dockShown = false
         navigator.closeWindowContainer("dock_window")
         navigator.openWindowContainer("create_window")
@@ -480,25 +511,47 @@ fun HomeStage() {
         modelEntity = root
     }
 
-    // 监听"确认":新建光团 或 重命名已有光团
+    // 监听"确认":新建光团 / 修改已有光团 / 重命名已有光团
     LaunchedEffect(CreateState.pending.value) {
         if (CreateState.pending.value) {
             val renameTarget = CreateState.renameTargetId.value
-            if (renameTarget != null) {
-                // 重命名模式:更新目标光团的名字
-                val name = CreateState.name.value.text.trim()
-                scene.renameMemory(renameTarget, name)
-            } else {
-                // 新建模式
-                val title = CreateState.title.value.text.trim()
-                val content = CreateState.content.value.text.trim()
-                val name = CreateState.name.value.text.trim()
-                val image = CreateState.image.value
-                val audio = CreateState.audio.value
-                val model = CreateState.model.value
-                val video = CreateState.video.value
-                if (title.isNotEmpty() || content.isNotEmpty() || name.isNotEmpty() || image != null || audio != null || model != null || video != null) {
-                    scene.createMemory(title, content, name, image, audio, model, video)
+            val editTarget = CreateState.editTargetId.value
+            when {
+                // ---- 重命名模式:只更新名字 ----
+                renameTarget != null -> {
+                    val name = CreateState.name.value.text.trim()
+                    scene.renameMemory(renameTarget, name)
+                }
+                // ---- 编辑模式:更新已有光团的内容 + 公开/私密 ----
+                editTarget != null -> {
+                    scene.updateMemory(
+                        id = editTarget,
+                        title = CreateState.title.value.text.trim(),
+                        quote = CreateState.content.value.text.trim(),
+                        name = CreateState.name.value.text.trim(),
+                        image = CreateState.image.value,
+                        audio = CreateState.audio.value,
+                        model = CreateState.model.value,
+                        video = CreateState.video.value,
+                        isPublic = CreateState.isPublic.value,
+                    )
+                    android.util.Log.i("liuguang", "updated memory $editTarget")
+                }
+                // ---- 新建模式 ----
+                else -> {
+                    val title = CreateState.title.value.text.trim()
+                    val content = CreateState.content.value.text.trim()
+                    val name = CreateState.name.value.text.trim()
+                    val image = CreateState.image.value
+                    val audio = CreateState.audio.value
+                    val model = CreateState.model.value
+                    val video = CreateState.video.value
+                    if (title.isNotEmpty() || content.isNotEmpty() || name.isNotEmpty() || image != null || audio != null || model != null || video != null) {
+                        scene.createMemory(
+                            title, content, name, image, audio, model, video,
+                            isPublic = CreateState.isPublic.value,
+                        )
+                    }
                 }
             }
             CreateState.pending.value = false
@@ -511,6 +564,8 @@ fun HomeStage() {
             CreateState.video.value = null
             CreateState.naming.value = false
             CreateState.renameTargetId.value = null
+            CreateState.editTargetId.value = null
+            CreateState.isPublic.value = false
             // 关闭新建窗口
             navigator.closeWindowContainer("create_window")
         }
@@ -585,10 +640,36 @@ fun HomeStage() {
         }
     }
 
-    // 监听"修改请求":菜单里点修改后,关菜单(后续可扩展编辑窗口)
+    // 监听"修改请求":菜单里点修改后,打开 create_window 并预填原有内容,
+    // 进入**编辑模式**(可以改标题/内容/命名/素材/公开私密)。
     LaunchedEffect(MenuState.editRequested.value) {
         if (MenuState.editRequested.value) {
-            navigator.closeWindowContainer("menu_window")
+            val id = MenuState.targetId.value
+            if (id != null) {
+                val mem = MemoryListState.memories.firstOrNull { it.id == id }
+                if (mem != null) {
+                    // 预填所有可编辑字段
+                    CreateState.title.value =
+                        androidx.compose.ui.text.input.TextFieldValue(mem.title)
+                    CreateState.content.value =
+                        androidx.compose.ui.text.input.TextFieldValue(mem.quote)
+                    CreateState.name.value =
+                        androidx.compose.ui.text.input.TextFieldValue(mem.name)
+                    CreateState.image.value = mem.image
+                    CreateState.audio.value = mem.audio
+                    CreateState.model.value = mem.model
+                    CreateState.video.value = mem.video
+                    CreateState.isPublic.value = mem.isPublic
+                    // 标记编辑模式 + 目标 id
+                    CreateState.editTargetId.value = id
+                    CreateState.naming.value = true   // 直接进命名/编辑页
+                    CreateState.renameTargetId.value = null  // 不走纯重命名流程
+
+                    navigator.closeWindowContainer("menu_window")
+                    navigator.openWindowContainer("create_window")
+                    android.util.Log.i("liuguang", "edit mode opened for $id")
+                }
+            }
             MenuState.editRequested.value = false
             MenuState.targetId.value = null
         }
@@ -1391,6 +1472,10 @@ fun AudioWindowContent(memory: Memory) {
 
 @Composable
 fun MenuWindowContent() {
+    // 当前目标光团的可见性(让用户进来就知道这团是公开还是私密)
+    val targetId = MenuState.targetId.value
+    val targetMem = MemoryListState.memories.firstOrNull { it.id == targetId }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1398,6 +1483,16 @@ fun MenuWindowContent() {
         verticalArrangement = Arrangement.Top,
     ) {
         Text(text = "光团操作", fontSize = 30.sp, color = Color.White)
+        // 状态行:公开 / 私密
+        if (targetMem != null) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = if (targetMem.isPublic) "● 公开 · 路过的人都能看见"
+                else "○ 仅自己 · 只有你能看见",
+                fontSize = 15.sp,
+                color = Color.White.copy(alpha = 0.75f),
+            )
+        }
         Spacer(modifier = Modifier.height(18.dp))
         Button(
             onClick = { MenuState.renameRequested.value = true },
@@ -1447,7 +1542,7 @@ fun CreateWindowContent() {
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
         if (CreateState.naming.value) {
-            // 第二步:给光团命名
+            // 第二步:给光团命名 + 选择公开/私密
             Column {
                 Box(
                     modifier = Modifier.fillMaxWidth(),
@@ -1464,9 +1559,42 @@ fun CreateWindowContent() {
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                 )
+
+                Spacer(modifier = Modifier.height(26.dp))
+
+                // ---- 公开 / 私密 ----
+                // 这是「留光」的隐私核心:有的光团想给别人看,有的只想自己看见。
+                // 默认私密(不主动选就按最私密处理)。
+                Text(
+                    text = "谁能看见",
+                    fontSize = 18.sp,
+                    color = Color.White,
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    // 私密
+                    VisibilityOption(
+                        title = "仅自己",
+                        desc = "只有你登录后能看见",
+                        selected = !CreateState.isPublic.value,
+                        modifier = Modifier.weight(1f),
+                        onClick = { CreateState.isPublic.value = false },
+                    )
+                    // 公开
+                    VisibilityOption(
+                        title = "公开",
+                        desc = "路过这里的人都能看见",
+                        selected = CreateState.isPublic.value,
+                        modifier = Modifier.weight(1f),
+                        onClick = { CreateState.isPublic.value = true },
+                    )
+                }
                 Spacer(modifier = Modifier.height(24.dp))
             }
-            // 底部:确认创建
+            // 底部:确认(新建) / 保存修改(编辑模式)
             Box(
                 modifier = Modifier.fillMaxWidth(),
                 contentAlignment = Alignment.Center,
@@ -1475,7 +1603,13 @@ fun CreateWindowContent() {
                     onClick = { CreateState.pending.value = true },
                     modifier = Modifier,
                 ) {
-                    Text(text = "确认创建", fontSize = 18.sp, color = Color.White)
+                    // 编辑模式显示「保存修改」,新建显示「确认创建」
+                    val editing = CreateState.editTargetId.value != null
+                    Text(
+                        text = if (editing) "保存修改" else "确认创建",
+                        fontSize = 18.sp,
+                        color = Color.White,
+                    )
                 }
             }
         } else {
@@ -1578,6 +1712,48 @@ private fun ChipButton(text: String, active: Boolean, onClick: () -> Unit) {
             text = if (active) "$text ✓" else text,
             fontSize = 16.sp,
             color = Color.White,
+        )
+    }
+}
+
+/**
+ * 公开 / 私密 的单选卡片。
+ *
+ * 两态互斥,选中态给明显的描边+底色,未选中态淡化 ——
+ * 让用户在"这东西会被别人看到吗"这种敏感选择上一眼看清。
+ */
+@Composable
+private fun VisibilityOption(
+    title: String,
+    desc: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(
+                if (selected) Color(0x33FFFFFF) else Color(0x14FFFFFF)
+            )
+            .border(
+                width = if (selected) 2.dp else 1.dp,
+                color = if (selected) Color.White else Color(0x33FFFFFF),
+                shape = RoundedCornerShape(14.dp),
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            text = if (selected) "● $title" else "○ $title",
+            fontSize = 17.sp,
+            color = if (selected) Color.White else Color.White.copy(alpha = 0.6f),
+        )
+        Text(
+            text = desc,
+            fontSize = 13.sp,
+            color = Color.White.copy(alpha = if (selected) 0.75f else 0.45f),
         )
     }
 }
@@ -2139,7 +2315,11 @@ internal class LightClusterScene {
     }
 
     // 新建光团:标题 + 内容 + 素材自由组合
-    fun createMemory(titleText: String, contentText: String, nameText: String, image: String?, audio: String?, model: String?, video: String?) {
+    fun createMemory(
+        titleText: String, contentText: String, nameText: String,
+        image: String?, audio: String?, model: String?, video: String?,
+        isPublic: Boolean = false,
+    ) {
         val add = addEntity ?: return
         val id = "u" + (System.currentTimeMillis() % 100000)
         val title = titleText
@@ -2154,6 +2334,7 @@ internal class LightClusterScene {
             id, title, time, quote, name = name,
             image = image, audio = audio, model = model, video = video,
             posX = position.x, posY = position.y, posZ = position.z,
+            isPublic = isPublic,
         )
         MemoryListState.memories.add(memory)
         val cluster = LightCluster(position, memory)
@@ -2171,6 +2352,66 @@ internal class LightClusterScene {
         // 关键:新建后立刻落盘,否则重启就丢
         persistToStorage()
         // 新光团的标签由 HomeStage 里的 LaunchedEffect(memories.size) 在下一帧补挂
+    }
+
+    /**
+     * 修改已有光团的内容(菜单 → 修改)。
+     *
+     * 和新建的区别:
+     *   - **保留 id 和位置**(位置是这个光团的灵魂,改内容不能让它跑掉)
+     *   - 素材可以替换或清空
+     *   - 公开/私密可以改
+     *
+     * 实现要点:重建该光团的照片/视频/音频挂载,因为素材可能换了。
+     * 旧的要先拆掉,否则会叠在一起。
+     */
+    fun updateMemory(
+        id: String, title: String, quote: String, name: String,
+        image: String?, audio: String?, model: String?, video: String?,
+        isPublic: Boolean,
+    ) {
+        val idx = MemoryListState.memories.indexOfFirst { it.id == id }
+        if (idx < 0) return
+        val old = MemoryListState.memories[idx]
+        val cluster = clusters.firstOrNull { it.memory.id == id }
+
+        // 1) 先把这个光团当前打开的内容收起来,避免改完后还挂着旧素材
+        if (cluster != null) setClusterOpen(cluster, false)
+
+        // 2) 更新数据(保留 id 和坐标)
+        val updated = old.copy(
+            title = title,
+            quote = quote,
+            name = name,
+            image = image,
+            audio = audio,
+            model = model,
+            video = video,
+            isPublic = isPublic,
+        )
+        MemoryListState.memories[idx] = updated
+        cluster?.memory = updated
+
+        // 3) 素材变化:先清掉旧的,再按新的挂
+        if (cluster != null) {
+            clearClusterMedia(cluster)
+            image?.let { attachPhoto(cluster, it) }
+            video?.let { attachVideo(cluster, it) }
+            audio?.let { restoreAudio(cluster, id, it) }
+        }
+
+        persistToStorage()
+    }
+
+    /** 拆掉某个光团已挂载的照片/视频/音频(修改素材前调用) */
+    private fun clearClusterMedia(cluster: LightCluster) {
+        val id = cluster.memory.id
+        photoPanels.remove(id)?.let { runCatching { it.destroy() } }
+        videoPlayers.remove(id)?.let { runCatching { it.close() } }
+        videoPanels.remove(id)?.let { runCatching { it.destroy() } }
+        videoPrepared.remove(id)
+        AudioState.controllers.remove(id)?.let { runCatching { it.close() } }
+        AudioState.playingIds.value = AudioState.playingIds.value - id
     }
 
     /**

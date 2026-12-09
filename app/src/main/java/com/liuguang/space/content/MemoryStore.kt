@@ -54,6 +54,8 @@ internal object MemoryStore {
                             posX = o.optFloatOrNull("posX"),
                             posY = o.optFloatOrNull("posY"),
                             posZ = o.optFloatOrNull("posZ"),
+                            // 可见性:旧存档没有这个字段 -> 默认 false(私密,隐私优先)
+                            isPublic = o.optBoolean("isPublic", false),
                         )
                     )
                 }
@@ -84,6 +86,8 @@ internal object MemoryStore {
                         put("posX", m.posX ?: JSONObject.NULL)
                         put("posY", m.posY ?: JSONObject.NULL)
                         put("posZ", m.posZ ?: JSONObject.NULL)
+                        // 公开 / 私密
+                        put("isPublic", m.isPublic)
                     }
                 )
             }
