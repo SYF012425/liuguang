@@ -1,4 +1,4 @@
-﻿package com.liuguang.space.content
+package com.liuguang.space.content
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -269,30 +269,9 @@ internal object DockControl {
     var debugProfile: (() -> Unit)? = null
 }
 
-// 工具条的世界缩放:dp→米换算后只有几厘米,必须放大才看得清(和开场 HUD 的 HUD_SCALE 同理)
-private const val DOCK_SCALE = 1.6f
-
-// ---------------------------------------------------------------------------
-// 工具条的世界尺寸(供场景层的几何点击判定用)
-//
-// 推导依据:
-//   Compose 内容 104dp × 400dp
-//   HUD 面板 820dp × 1.6 ⇒ 世界宽 1.24m,即 dp→米 ≈ 1.24/820/1.6 ≈ 0.000945 m/dp
-//   而工具条实体额外缩放 DOCK_SCALE=1.6
-//   ⇒ 世界宽 ≈ 104 * 0.000945 * 1.6 ≈ 0.157m,世界高 ≈ 400 * 0.000945 * 1.6 ≈ 0.605m
-//
-// 判定时给 25% 余量(用户点边缘也应该算命中),避免"差一点点就点不到"。
-// 注意:这些值如果和 SpatialDock 里的 width/height 不一致,会导致点击区域错位,
-// 改尺寸时**必须同步改这里**。
-// ---------------------------------------------------------------------------
-private const val DOCK_HALF_W = 0.10f   // 半宽 ≈ 0.157/2 * 1.25
-private const val DOCK_HALF_H = 0.38f   // 半高 ≈ 0.605/2 * 1.25
-private const val DOCK_HALF_D = 0.30f   // 厚度方向给足(射线命中点在面板前后有浮动)
-
-// 模拟器屏幕尺寸(2560x1440)。仅用于把 info.x/info.y 归一化成相对位置,
-// 不用于绝对像素匹配 —— 真机分辨率不同也不影响。
-private const val SCREEN_W_EST = 2560f
-private const val SCREEN_H_EST = 1440f
+// 注:工具条已改为 WindowContainer("dock_window") 实现,
+// 不再需要 DOCK_SCALE / DOCK_HALF_* / SCREEN_*_EST 这一整套贴片时代的几何常量。
+// 点击由系统窗口的 Compose 控件直接处理,不需要场景层几何判定。
 
 @Composable
 fun HomeStage() {
@@ -430,9 +409,8 @@ fun HomeStage() {
         while (true) {
             scene.animate()
             intro.tick()
-            // 推进工具条的出现/收起动画(按 16ms 一帧算 dt)
-            DockState.tick(0.016f)
-            scene.applyDockState()
+            // 工具条已改为 WindowContainer 实现,出现/收起由系统窗口动画负责,
+            // 不再需要逐帧推进 DockState / applyDockState。
             delay(16L)
         }
     }
@@ -1709,9 +1687,7 @@ internal class LightClusterScene {
     private val clusters = mutableListOf<LightCluster>()
     private var modelRoot: Entity? = null
     private var modelScale = 1f
-    // 长按空白处唤出的竖向胶囊工具条
-    var dockPanel: Entity? = null
-    private var dockAttached = false
+    // 注:工具条不再是场景实体,已改为 WindowContainer("dock_window"),故无 dockPanel 字段
     // 光团 id -> 照片面板实体(用于点开光团时显示照片)
     private val photoPanels = mutableMapOf<String, Entity>()
     // 光团 id -> 视频面板实体 / 播放器
