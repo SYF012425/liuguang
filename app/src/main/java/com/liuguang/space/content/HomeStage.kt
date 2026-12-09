@@ -227,40 +227,6 @@ object VideoState {
     val isSeeking = mutableStateOf(false)  // seek 期间暂停进度轮询覆盖
 }
 
-// ---------------------------------------------------------------------------
-// 竖向胶囊工具条:长按空白处唤出,里面是「新建」和「设置」
-// 收起后不占场景;出现位置 = 长按到的那个点(略往身前拉一点,避免贴着脸)
-// ---------------------------------------------------------------------------
-object DockState {
-    val visible = mutableStateOf(false)
-    // 动画进度 0..1(驱动缩放/透明度,让面板"很平滑地"出来)
-    val appear = mutableStateOf(0f)
-    // 面板世界位置(由长按点算出)
-    var anchor = Vector3(0f, 1.25f, -1.3f)
-
-    // 累积的拖动像素位移,由 SpatialDock 的 Compose 手势写入、场景层读取后清零
-    var dragX = 0f
-    var dragY = 0f
-    val dragVersion = mutableStateOf(0)  // 递增以通知场景层"有新位移了"
-
-    // 每帧推进动画:目标值由 visible 决定
-    // 弹出略慢(有质感),收起必须快(用户点完就希望它立刻让开)
-    fun tick(dtSec: Float) {
-        val target = if (visible.value) 1f else 0f
-        val cur = appear.value
-        if (cur == target) return
-        // 收起:30 → 约 200ms 收完(标准 UI 时长);弹出:14 → 约 350ms,有质感但不拖沓
-        val speed = if (target > cur) 14.0f else 30.0f
-        val next = cur + (target - cur) * (1f - kotlin.math.exp(-speed * dtSec))
-        appear.value = if (kotlin.math.abs(next - target) < 0.004f) target else next
-    }
-
-    /** 立即收起(点按钮后用,不给用户等待动画的时间) */
-    fun hideNow() {
-        visible.value = false
-        appear.value = 0f
-    }
-}
 
 // 调试用:让 ADB 广播能直接唤出工具条(真机上仍走长按空白处)
 internal object DockControl {
@@ -922,29 +888,21 @@ fun VideoControlPanel() {
 }
 
 // ---------------------------------------------------------------------------
-// 竖向胶囊工具条(长按空白处唤出):新建 / 设置
-// 视觉规格:宽 92dp 的竖长胶囊,磨砂深色底 + 细描边,两个图标竖排,
-// 出现时整体从 0.86 缩放到 1.0 并淡入,配合 DockState.tick 的缓动做到"很平滑"
-// ---------------------------------------------------------------------------
 /**
  * 竖向快捷面板内容(新建 / 设置 / 我的)。
  *
- * ⚠️ 架构变更(2026-12-09):
- * 之前这里是 `AttachmentPanel`(3D 场景里的贴片面板)。实测**贴片面板里的
- * Compose 控件收不到点击** —— ViewRootImpl 日志一直是
- * `entityUUID=0, hitHoverNodeIds=[]`,试过手势冲突修复、去掉 graphicsLayer
- * 缩放、专用拖动把手、场景层几何判定、屏幕坐标兜底,全部无效。
+ * ⚠️ 架构演进(2026-12-09,三条硬事实都实测过):
+ * 1. 最早是 `AttachmentPanel`(3D 贴片面板)—— **Compose 控件收不到点击**
+ *    (ViewRootImpl 日志一直 `entityUUID=0, hitHoverNodeIds=[]`),
+ *    手势冲突修复、去掉 graphicsLayer、拖动把手、场景层几何判定、屏幕兜底全部无效。
+ * 2. 改为 `WindowContainer` 后点击正常,但**宽度有系统硬下限 640px**
+ *    (屏宽 2560 的 1/4),windowConstraints 和 resizeCurrentWindowContainer
+ *    都改不动 —— 做成工具条必然又宽又笨。
+ * 3. 最终解法:窗口设 `enableMaterialBackground = false` 关掉自带磨砂底板,
+ *    内容自己画一条 **136dp(≈285px)的窄胶囊** —— 视觉窄了、点击也有效。
  *
- * 结论:AttachmentPanel 里的交互在这套环境下不可靠。
- * 现在改为放进 **WindowContainer**(系统窗口),和「新建窗口 / 设置窗口」
- * 同一类容器 —— 那几个窗口的点击一直正常。
- *
- * 代价:
- * - 窗口自带系统标题栏(自动隐藏),不能像贴片那样完全无边框;
- * - 不能像贴片那样自由拖到空间任意位置(但系统窗口本身可拖动)。
- * 换来的是**点击一定可用**,这是最基础的可用性,优先级高于视觉。
- *
- * 视觉:磨砂白玻璃(实时模糊) + 深青灰墨色图标,横版三个按钮。
+ * 视觉:半透明白磨砂渐变 + 渐变白描边 + 纯白图标。
+ *   (白色图标在**不透明**白底上会完全看不见,所以胶囊必须半透明)
  */
 @Composable
 fun SpatialDockContent(modifier: Modifier = Modifier) {
@@ -1086,22 +1044,7 @@ fun SpatialDockContent(modifier: Modifier = Modifier) {
  */
 private val authInk = Color.White
 
-/** 横版工具条的竖向分隔线(磨砂白底上用深色低透明度) */
-@Composable
-private fun DockDividerV() {
-    Box(
-        modifier = Modifier
-            .width(1.dp)
-            .height(64.dp)
-            .background(
-                brush = Brush.verticalGradient(
-                    listOf(Color.Transparent, Color(0x261E6E8C), Color.Transparent)
-                )
-            ),
-    )
-}
-
-/** 工具条里的渐隐分隔线(兼容旧调用) */
+/** 工具条里的水平渐隐分隔线(白色低透明度,磨砂白底上很淡) */
 @Composable
 private fun DockDivider() {
     Box(
@@ -1110,14 +1053,14 @@ private fun DockDivider() {
             .height(1.dp)
             .background(
                 brush = Brush.horizontalGradient(
-                    listOf(Color.Transparent, Color(0x261E6E8C), Color.Transparent)
+                    listOf(Color.Transparent, Color(0x4DFFFFFF), Color.Transparent)
                 )
             ),
     )
 }
 
 /**
- * 工具条里的一项:横向「图标 + 文字」,带按压反馈。
+ * 工具条里的一项:图标在上、文字在下,整块可点,带按压反馈。
  *
  * ⚠️ 关键:只能有一个手势检测器。
  * 之前同时用了 `pointerInput { detectTapGestures }`(做按压反馈)
@@ -1127,9 +1070,7 @@ private fun DockDivider() {
  *
  * 现在只用 clickable 的 interactionSource 做按压反馈,不再自己拦手势。
  *
- * 布局:竖排(图标在上、文字在下),因为横版工具条里每个按钮是一列,
- * 竖排占的宽度小、三个按钮横排才匀称。
- * 按压时:背景浮出淡青柔光 + 轻微放大。
+ * 按压时:背景浮出淡白柔光 + 轻微放大。
  */
 @Composable
 private fun DockItem(
@@ -1863,127 +1804,6 @@ internal class LightClusterScene {
     fun isBackground(target: Entity?): Boolean {
         val bg = backgroundHitPlane ?: return false
         return target == bg
-    }
-
-    // -----------------------------------------------------------------------
-    // 3D 快捷按钮(新建 / 设置 / 我的)
-    //
-    // 为什么用 3D 实体而不是窗口:
-    //   WindowContainer 的宽度有系统硬下限(实测 640px = 屏宽 1/4),
-    //   windowConstraints / resizeCurrentWindowContainer / 透明窗口都不管用,
-    //   做成"工具条"必然又宽又笨重。
-    //   而 3D 实体的尺寸完全由代码控制,想多小就多小,
-    //   点击也可靠(和光团同一套 CollisionComponent + InteractableComponent)。
-    //
-    // 视觉:三颗发光小球竖排 —— 用项目和光团/开场隧道环同一套青白色语言,
-    //       在真实房间里自然发亮,比贴片窗口更有空间感。
-    // -----------------------------------------------------------------------
-
-    /** 三颗快捷球(顺序:新建 / 设置 / 我的) */
-    private val dockSpheres = mutableListOf<Entity>()
-    private val dockSphereBalls = mutableListOf<Entity>()   // 可见球体(脉动)
-    private val dockSphereHalos = mutableListOf<Entity>()   // 外圈光晕(反向脉动)
-    private var dockSpheresRoot: Entity? = null
-    private var dockSpheresOn = false
-
-    /** 建三颗球(只建一次,之后靠 enabled 控制显示) */
-    fun buildDockSpheres() {
-        if (dockSpheresRoot != null) return
-        val add = addEntity ?: return
-        val root = Entity().apply { setName("dock_spheres_root") }
-        root.components.set(TransformComponent().apply {
-            // 放在**视线右前方**,但不要太靠边:
-            //   之前 x=0.62 会让球跑到画面右缘,收回到 0.42;
-            //   y 从 1.02 提到 1.18(接近眼高),三颗球竖向排列时居中偏右,更稳。
-            //   z=-1.2 比光团(约 -1.5)更近一点,保证可点到、也更有"浮在手边"的感觉。
-            setPosition(Vector3(0.42f, 1.18f, -1.20f))
-        })
-        add(root)
-        dockSpheresRoot = root
-
-        repeat(3) { i ->
-            // 外层:承担射线碰撞(比可见球略大,更好点)
-            val hit = Entity().apply {
-                setName("dock_sphere_$i")
-                components.set(InteractableComponent())
-                components.set(
-                    CollisionComponent(
-                        collisionShape = listOf(ShapeResource.createSphere(0.085f)),
-                        physicsMaterial = PhysicsMaterialResource(),
-                    )
-                )
-                components.set(TransformComponent().apply {
-                    // 间距 0.15m:三颗球纵向排列总高约 0.45m,眼高附近正好
-                    setPosition(Vector3(0f, 0.15f - i * 0.15f, 0f))
-                })
-                enabled = false
-            }
-            // 内层:可见的发光球
-            // 注意:UnlitMaterial 的构造器是 private,必须用 UnlitMaterial.create()
-            // (光团 LightCluster 也是这么写的),材质通过 ModelComponent 一起设置。
-            val ball = Entity().apply {
-                setName("dock_sphere_ball_$i")
-                val mat = UnlitMaterial.create().apply {
-                    setBaseColor(Color4(0.80f, 0.95f, 1f, 1f))
-                    setBlendingMode(BlendingMode.TRANSPARENT)
-                    setOpacity(0.92f)
-                }
-                components.set(ModelComponent(MeshResource.createSphere(0.042f), mat))
-                enabled = false
-            }
-            // 光晕:外面套一层更大的半透明球,让球看起来是"发光的"而不是白点
-            val halo = Entity().apply {
-                setName("dock_sphere_halo_$i")
-                val mat = UnlitMaterial.create().apply {
-                    setBaseColor(Color4(0.63f, 0.91f, 1f, 1f))
-                    setBlendingMode(BlendingMode.TRANSPARENT)
-                    setOpacity(0.16f)
-                }
-                components.set(ModelComponent(MeshResource.createSphere(0.082f), mat))
-                enabled = false
-            }
-            hit.addChild(ball)
-            hit.addChild(halo)
-            root.addChild(hit)
-            dockSpheres.add(hit)
-            dockSphereBalls.add(ball)
-            dockSphereHalos.add(halo)
-        }
-        android.util.Log.i("liuguang", "dock spheres built")
-    }
-
-    /** 显示/隐藏三颗快捷球 */
-    fun setDockSpheresVisible(v: Boolean) {
-        buildDockSpheres()
-        dockSpheresOn = v
-        dockSpheres.forEach { it.enabled = v }
-        dockSphereBalls.forEach { it.enabled = v }
-        dockSphereHalos.forEach { it.enabled = v }
-        android.util.Log.i("liuguang", "dock spheres visible=$v")
-    }
-
-    fun isDockSpheresVisible(): Boolean = dockSpheresOn
-
-    /** 命中的是不是快捷球;是则返回下标(0=新建 1=设置 2=我的),否则 -1 */
-    fun dockSphereIndex(target: Entity?): Int {
-        if (target == null || !dockSpheresOn) return -1
-        return dockSpheres.indexOf(target)
-    }
-
-    /** 快捷球呼吸脉动(让它们像"活的"光点,不是死球) */
-    fun animateDockSpheres(t: Float) {
-        if (!dockSpheresOn) return
-        dockSphereBalls.forEachIndexed { i, ball ->
-            val phase = t * 1.6f + i * 0.7f
-            val s = 1f + kotlin.math.sin(phase.toDouble()).toFloat() * 0.14f
-            ball.components[TransformComponent::class.java]?.setScaleVector(Vector3(s, s, s))
-        }
-        // 光晕反向微微呼吸:球亮时晕收、球暗时晕散,像真的在呼吸
-        dockSphereHalos.forEachIndexed { i, halo ->
-            val phase = t * 1.6f + i * 0.7f + 1.4f
-            val s = 1f + kotlin.math.sin(phase.toDouble()).toFloat() * 0.18f
-            halo.components[TransformComponent::class.java]?.setScaleVector(Vector3(s, s, s))
-        }
     }
 
     /**
