@@ -60,6 +60,13 @@ class LaunchActivity : SpatialLaunchActivity() {
                     android.util.Log.i("liuguang", "DEBUG_CREATE_MEMORY received")
                     com.liuguang.space.content.DockControl.debugCreateFromBroadcast?.invoke(n)
                 }
+                "com.liuguang.DEBUG_LOGOUT" -> {
+                    // 调试专用:直接触发退出登录,验证"回到 LINK START 确认页"。
+                    // 用法:adb shell am broadcast -a com.liuguang.DEBUG_LOGOUT
+                    android.util.Log.i("liuguang", "DEBUG_LOGOUT received")
+                    com.liuguang.space.content.AuthControl.logout?.invoke()
+                    com.liuguang.space.content.AuthState.currentUser.value = null
+                }
             }
         }
     }
@@ -91,6 +98,11 @@ class LaunchActivity : SpatialLaunchActivity() {
         registerReceiver(
             debugReceiver,
             IntentFilter("com.liuguang.DEBUG_CREATE_MEMORY"),
+            Context.RECEIVER_EXPORTED,
+        )
+        registerReceiver(
+            debugReceiver,
+            IntentFilter("com.liuguang.DEBUG_LOGOUT"),
             Context.RECEIVER_EXPORTED,
         )
     }

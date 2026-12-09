@@ -293,7 +293,16 @@ fun HomeStage() {
     AuthState.currentUser.value = loggedUser
     AuthControl.login = { n, p -> AuthStore.login(context, n, p) }
     AuthControl.register = { n, p -> AuthStore.register(context, n, p) }
-    AuthControl.logout = { AuthStore.logout(context) }
+    AuthControl.logout = {
+        AuthStore.logout(context)
+        // ★ 退出登录后:
+        //   1) 立刻隐藏光团(未登录不能看别人的光团 —— 隐私设计)
+        //   2) 回到 LINK START 确认页,让用户重新「登录」或「进入空间」
+        //   之前只清了账号,人停在空场景里,不知道下一步该干什么。
+        scene.setClustersVisible(false)
+        IntroControl.showConfirmPage?.invoke()
+        android.util.Log.i("liuguang", "logout -> back to intro confirm page")
+    }
     // 登录/注册页之间切换:**只切状态,不动窗口**。
     //
     // 原来这里是 close 一个窗口 + open 另一个窗口,每次都要走一遍
@@ -335,6 +344,8 @@ fun HomeStage() {
     IntroControl.replay = { intro.replay() }
     // 「进入空间」按钮 → 由使用者亲手确认,开场不会自己收尾
     IntroControl.confirm = { intro.confirm() }
+    // 退出登录后回到 LINK START 确认页(不重播隧道动画)
+    IntroControl.showConfirmPage = { intro.showConfirmPage() }
     // 未登录时的「登录」按钮:收掉开场 + 弹登录窗口。
     // 注意:**只有用户主动点这个按钮,登录窗口才出现**。
     // 不要在"开场结束"时自动弹 —— 用户明确反馈过"我没点登录,登录界面就出来了"。
@@ -354,6 +365,7 @@ fun HomeStage() {
     LaunchedEffect(Unit) {
         IntroControl.replay = { intro.replay() }
         IntroControl.confirm = { intro.confirm() }
+        IntroControl.showConfirmPage = { intro.showConfirmPage() }
         IntroControl.loginInstead = {
             val nav = navigator
             intro.confirm()

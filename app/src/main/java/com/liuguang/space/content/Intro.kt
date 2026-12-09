@@ -167,6 +167,11 @@ internal object IntroControl {
     var confirm: (() -> Unit)? = null
     /** 未登录时「登录」按钮:收掉开场并弹出登录窗口 */
     var loginInstead: (() -> Unit)? = null
+    /**
+     * 直接跳到 LINK START 确认页(不播动画)。
+     * 退出登录后由 HomeStage 调用,让用户回到"看着光团、点登录/进入空间"的画面。
+     */
+    var showConfirmPage: (() -> Unit)? = null
 
     /**
      * 应急出口:键盘 Enter / 空格 / 方向键中键 / 返回 键也能通过确认页。
@@ -746,6 +751,53 @@ internal class IntroDirector(private val context: Context) {
     fun confirm() {
         if (!active) return
         end()
+    }
+
+    /**
+     * 直接跳到 LINK START 确认页,**不重播整段隧道动画**。
+     *
+     * 用在哪:用户「退出登录」后,应该回到那个"看着光团、点进入空间"的画面,
+     * 而不是停在一个空荡荡的场景里。重播 8 秒隧道太慢(用户只是想重新登录),
+     * 所以直接把演出状态推到结尾定格:
+     *   - 黑幕已散(时间钉在 INTRO_TOTAL)
+     *   - HUD 四行全亮、标题亮起
+     *   - 光团停在展示位
+     *   - 等待用户点「登录」/「进入空间」
+     *
+     * 和 [replay] 的区别:replay 是真从头播一遍(设置里的「立即重播」用),
+     * 这个是直接定格到确认画面。
+     */
+    fun showConfirmPage() {
+        if (active) {
+            // 已经在演出中:直接把时间推到结尾并转入等待确认
+            IntroState.skip.value = false
+            IntroState.awaitingConfirm.value = true
+            IntroState.titleOn.value = true
+            IntroState.stage.value = 4
+            hud?.enabled = true
+            fx?.update(INTRO_TOTAL)
+            scene?.updateIntro(INTRO_TOTAL)
+            confirmHitBox?.enabled = true
+            return
+        }
+        // 不在演出中:起一个"静默"的开场(不播音效、不闪黑幕),直接定格到结尾
+        active = true
+        t0 = System.nanoTime()
+        cueIndex = Int.MAX_VALUE        // 跳过所有音效提示
+        IntroState.active.value = true
+        IntroState.skip.value = false
+        IntroState.awaitingConfirm.value = true
+        IntroState.titleOn.value = true
+        IntroState.stage.value = 4
+        hud?.enabled = true
+        // ★ 不调 fx.start()(那会重新造光环、放黑幕),
+        //   只在 update 里把状态推到结尾 —— 背景保持当前房间,不闪黑。
+        scene?.beginIntro()
+        scene?.updateIntro(INTRO_TOTAL)
+        fx?.update(INTRO_TOTAL)
+        confirmHitBox?.enabled = true
+        rayCatcher?.enabled = true
+        android.util.Log.i("liuguang", "intro -> confirm page (no animation)")
     }
 
     private fun updateHud(t: Float) {
