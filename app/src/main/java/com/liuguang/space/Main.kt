@@ -1,6 +1,7 @@
 package com.liuguang.space
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
@@ -154,6 +155,13 @@ fun mainApp(scope: SpatialAppScope) =
         // 贴片面板里的 Compose 控件实测收不到点击(entityUUID=0, hitHoverNodeIds=[]),
         // 而 WindowContainer 的点击一直正常(新建/设置/登录窗口都验证过)。
         // 可用性优先于"无边框贴片"的视觉。
+        //
+        // 尺寸说明:
+        //   窗口实际像素尺寸由 SpatialDockContent 里的
+        //   SpatialContainerUtils.resizeCurrentWindowContainer(420,760) 决定,
+        //   但系统有**最小宽度限制**(实测最少给 640px)。
+        //   所以这里不再用 windowConstraints 死锁宽高,直接 fillMaxSize ——
+        //   让内容始终铺满窗口,避免"内容只占一半、右边留白"的错位感。
         WindowContainer(
             id = "dock_window",
             resizeType = ContainerResizeType.ContentSize,
@@ -162,11 +170,14 @@ fun mainApp(scope: SpatialAppScope) =
             PicoTheme {
                 Box(
                     modifier = Modifier
-                        .windowConstraints(
-                            minWidth = 150.dp, minHeight = 320.dp,
-                            maxWidth = 150.dp, maxHeight = 420.dp,
-                        )
-                        .clip(RoundedCornerShape(48.dp))
+                        // ⚠️ 这里的宽高必须和窗口**实际像素尺寸**对得上。
+                        // 实测:resizeCurrentWindowContainer 请求 420x760,
+                        // 系统最小宽度限制让它变成 640x760 像素。
+                        // 640px 在该屏(2560 宽)下换算约 300dp。
+                        // 如果这里给太窄(比如 200dp),内容只占窗口左边一块,
+                        // 右边留白 + 圆角错位 —— 看起来就是"两层窗口叠着"的接缝。
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(40.dp))
                         .backgroundMaterial(enable = true, style = Material.Thick),
                 ) {
                     SpatialDockContent()

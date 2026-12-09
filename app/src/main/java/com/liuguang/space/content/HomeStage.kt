@@ -34,6 +34,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -357,9 +359,26 @@ fun HomeStage() {
         }
     }
     // 唤出竖向快捷面板(WindowContainer 版)
+    //
+    // ⚠️ 每次 open 都会新建一个 SpatialStubActivity。
+    // 如果不在打开前先关掉已有的,反复唤出会**叠出多个面板**
+    // (实测出现过 3 个重叠、留出一圈毛边接缝,还有 12 个 stub 堆积)。
+    // 所以先 close 再 open。
+    //
+    // 但 close + open 对**同一个窗口**连续调用会触发容器生命周期冲突,
+    // 所以用一个短延迟把两步错开一帧,避免"点了要卡 1 秒"。
+    var dockOpen by remember { mutableStateOf(false) }
     DockControl.debugShow = {
-        android.util.Log.i("liuguang", "open dock_window")
-        navigator.openWindowContainer("dock_window")
+        if (!dockOpen) {
+            dockOpen = true
+            android.util.Log.i("liuguang", "open dock_window")
+            navigator.closeWindowContainer("dock_window")
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                navigator.openWindowContainer("dock_window")
+            }, 120L)
+        } else {
+            android.util.Log.i("liuguang", "dock already open, ignore")
+        }
     }
 
     // ---- 快捷面板三个按钮的实际动作 ----
@@ -376,16 +395,19 @@ fun HomeStage() {
         CreateState.video.value = null
         CreateState.naming.value = false
         CreateState.renameTargetId.value = null
+        dockOpen = false
         navigator.closeWindowContainer("dock_window")
         navigator.openWindowContainer("create_window")
     }
     DockControl.debugSettings = {
         android.util.Log.i("liuguang", "dock 设置 clicked -> open settings_window")
+        dockOpen = false
         navigator.closeWindowContainer("dock_window")
         navigator.openWindowContainer("settings_window")
     }
     DockControl.debugProfile = {
         android.util.Log.i("liuguang", "dock 我的 clicked -> open me_window")
+        dockOpen = false
         navigator.closeWindowContainer("dock_window")
         navigator.openWindowContainer("me_window")
     }
@@ -658,7 +680,7 @@ fun HomeStage() {
                                 //  现在全部不需要了。)
                                 if (isLong) {
                                     android.util.Log.i("liuguang", "long-press blank -> open dock_window")
-                                    navigator.openWindowContainer("dock_window")
+                                    DockControl.debugShow?.invoke()
                                 }
                             } else {
                                 when {
@@ -951,11 +973,37 @@ fun VideoControlPanel() {
  */
 @Composable
 fun SpatialDockContent() {
+    val ctx = LocalContext.current
+
+    // ⚠️ 关键:windowConstraints 只约束**内容绘制范围**,不会改变窗口本身大小。
+    // 实测 dock_window 打开后实际尺寸是系统的默认 640×800,
+    // 于是"120dp 的窄胶囊"被画在一个 640×800 的大窗口里,又大又空,
+    // 还因为居中显示而偏到视野边缘 —— 这就是"能点但不好看"的根因。
+    //
+    // 官方提供了运行时改窗口尺寸的 API:
+    //   SpatialContainerUtils.resizeCurrentWindowContainer(context, widthPx, heightPx)
+    // 在内容首次组合时调一次,把窗口真正压成细长条。
+    LaunchedEffect(Unit) {
+        // 尝试压窄窗口。
+        // ⚠️ 实测:高度能压到 880,但**宽度有系统下限** ——
+        // 请求 300 宽,系统实际给的是 640(正好是屏宽 2560 的 1/4)。
+        // 所以不要再指望把窗口做成"细长条",改成让内容在 640 宽里居中、
+        // 并且把条目做成横向"图标+文字"的布局,填满宽度才好看。
+        val ok = runCatching {
+            com.pico.spatial.ui.platform.resize.SpatialContainerUtils
+                .resizeCurrentWindowContainer(ctx, 420, 760)
+        }.getOrElse { false }
+        android.util.Log.i("liuguang", "dock resize -> $ok")
+    }
+
     Column(
+        // 铺满窗口 + 垂直均分。
+        // ⚠️ 窗口实际宽度由系统决定(最小 640px),这里必须 fillMaxSize,
+        // 否则内容会贴左对齐、右边留一大片空白(实测过)。
         modifier = Modifier
-            .widthIn(min = 96.dp)
-            .padding(vertical = 14.dp, horizontal = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+            .fillMaxSize()
+            .padding(vertical = 20.dp, horizontal = 16.dp),
+        verticalArrangement = Arrangement.SpaceEvenly,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         // ---- 新建光团 ----
@@ -963,13 +1011,15 @@ fun SpatialDockContent() {
             label = "新建",
             onClick = { DockControl.debugCreate?.invoke() },
         ) {
-            Box(modifier = Modifier.size(42.dp), contentAlignment = Alignment.Center) {
+            Box(modifier = Modifier.size(52.dp), contentAlignment = Alignment.Center) {
+                // 青色柔光底
                 Box(
-                    modifier = Modifier.size(38.dp).clip(RoundedCornerShape(19.dp))
-                        .background(Brush.radialGradient(listOf(Color(0x4D7FE7FF), Color(0x007FE7FF)))),
+                    modifier = Modifier.size(48.dp).clip(RoundedCornerShape(24.dp))
+                        .background(Brush.radialGradient(listOf(Color(0x557FE7FF), Color(0x007FE7FF)))),
                 )
-                Box(modifier = Modifier.size(3.dp, 24.dp).clip(RoundedCornerShape(2.dp)).background(Color(0xFFBFF3FF)))
-                Box(modifier = Modifier.size(24.dp, 3.dp).clip(RoundedCornerShape(2.dp)).background(Color(0xFFBFF3FF)))
+                // 加号:用深青色,在浅色窗口上才看得清
+                Box(modifier = Modifier.size(4.dp, 30.dp).clip(RoundedCornerShape(2.dp)).background(Color(0xFF2E8FB8)))
+                Box(modifier = Modifier.size(30.dp, 4.dp).clip(RoundedCornerShape(2.dp)).background(Color(0xFF2E8FB8)))
             }
         }
 
@@ -982,31 +1032,31 @@ fun SpatialDockContent() {
             onClick = { DockControl.debugSettings?.invoke() },
         ) {
             Box(
-                modifier = Modifier.size(42.dp),
+                modifier = Modifier.size(52.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Box(
                     modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(19.dp))
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(24.dp))
                         .background(
                             Brush.radialGradient(
-                                listOf(Color(0x3D7FE7FF), Color(0x007FE7FF))
+                                listOf(Color(0x447FE7FF), Color(0x007FE7FF))
                             )
                         ),
                 )
-                // 齿轮:外圈 + 中心点,暖白
+                // 齿轮:外圈 + 中心点
                 Box(
                     modifier = Modifier
-                        .size(24.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .border(2.dp, Color(0xFFE8F6FF), RoundedCornerShape(12.dp)),
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(15.dp))
+                        .border(3.dp, Color(0xFF2E8FB8), RoundedCornerShape(15.dp)),
                 )
                 Box(
                     modifier = Modifier
-                        .size(7.dp)
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(Color(0xFFE8F6FF)),
+                        .size(9.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(Color(0xFF2E8FB8)),
                 )
             }
         }
@@ -1019,34 +1069,34 @@ fun SpatialDockContent() {
             onClick = { DockControl.debugProfile?.invoke() },
         ) {
             Box(
-                modifier = Modifier.size(42.dp),
+                modifier = Modifier.size(52.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Box(
                     modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(19.dp))
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(24.dp))
                         .background(
                             Brush.radialGradient(
-                                listOf(Color(0x3D7FE7FF), Color(0x007FE7FF))
+                                listOf(Color(0x447FE7FF), Color(0x007FE7FF))
                             )
                         ),
                 )
                 // 人形:头 + 肩,用 offset 精确摆位(align+padding 会把图形压扁)
                 Box(
                     modifier = Modifier
-                        .offset(y = (-6).dp)
-                        .size(11.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(Color(0xFFE8F6FF)),
+                        .offset(y = (-7).dp)
+                        .size(13.dp)
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(Color(0xFF2E8FB8)),
                 )
                 Box(
                     modifier = Modifier
-                        .offset(y = 6.dp)
-                        .width(20.dp)
-                        .height(10.dp)
-                        .clip(RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp))
-                        .background(Color(0xFFE8F6FF)),
+                        .offset(y = 8.dp)
+                        .width(25.dp)
+                        .height(12.dp)
+                        .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
+                        .background(Color(0xFF2E8FB8)),
                 )
             }
         }
@@ -1069,7 +1119,7 @@ private fun DockDivider() {
 }
 
 /**
- * 工具条里的一项:图标 + 小字,带按压反馈。
+ * 工具条里的一项:横向「图标 + 文字」,带按压反馈。
  *
  * ⚠️ 关键:只能有一个手势检测器。
  * 之前同时用了 `pointerInput { detectTapGestures }`(做按压反馈)
@@ -1078,43 +1128,58 @@ private fun DockDivider() {
  * 表现为"按钮怎么点都没反应"。
  *
  * 现在只用 clickable 的 interactionSource 做按压反馈,不再自己拦手势。
+ *
+ * 布局:横向(图标在左、文字在右),整行可点。
+ * 原因:窗口实际宽度被系统限制在 640px(约 200dp),竖排会显得又空又瘦;
+ * 横向排布能填满宽度,更像"菜单项",点击区域也更大更好点。
+ * 按压时:整行浮出青色柔光 + 轻微放大。
  */
 @Composable
 private fun DockItem(
     label: String,
-    // 默认用 SAO 青白色系,调用处不必每次传
-    accent: Color = Color(0xFFE8F6FF),
-    glow: Color = Color(0x267FE7FF),
+    // 窗口是浅色磨砂,Material.Thick 下背景偏白 —— 文字必须用深色才看得清。
+    // (之前在深色贴片上用青白,搬到浅色窗口后完全看不见,这是实测踩到的)
+    accent: Color = Color(0xFF2E8FB8),
+    glow: Color = Color(0x557FE7FF),
     onClick: () -> Unit,
     icon: @Composable () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
+    // 按压时轻微放大,做"按下去有反应"的手感
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 1.05f else 1f,
+        animationSpec = tween(durationMillis = 90),
+        label = "dock_item_scale",
+    )
 
-    Column(
+    Row(
         modifier = Modifier
-            .width(88.dp)
-            .height(88.dp)
-            .clip(RoundedCornerShape(30.dp))
+            .fillMaxWidth()
+            .height(84.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(RoundedCornerShape(26.dp))
             .background(if (pressed) glow else Color.Transparent)
             // 系统级空间悬停效果(参照官方 SpatialUI 示例):
-            // 高亮由 PICO OS 在**客户端进程之外**完成,不占应用渲染开销,
-            // 且能提供比手写按压变色更自然的反馈。
+            // 高亮由 PICO OS 在**客户端进程之外**完成,不占应用渲染开销。
             .spatialHoverEffect()
             .clickable(
                 interactionSource = interaction,
                 indication = null,
                 onClick = onClick,
             ),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
     ) {
         icon()
-        Spacer(modifier = Modifier.height(7.dp))
+        Spacer(modifier = Modifier.width(12.dp))
         Text(
             text = label,
-            fontSize = 14.sp,
-            color = if (pressed) accent.copy(alpha = 1f) else accent.copy(alpha = 0.82f),
+            fontSize = 17.sp,
+            color = if (pressed) Color(0xFF0F5C7A) else accent,
         )
     }
 }
@@ -2317,9 +2382,6 @@ internal class LightClusterScene {
         clusters.forEachIndexed { i, c ->
             c.beginIntro()
         }
-        // 开场期间收起工具条
-        hideDock()
-        DockState.appear.value = 0f
         // 关键:关掉背景碰撞平面,否则它会截断射线,导致「进入空间」按钮永远点不到
         setBackgroundHitEnabled(false)
     }
@@ -2343,7 +2405,7 @@ internal class LightClusterScene {
      * - backgroundHitPlane(20×12×20 米的隐形碰撞盒)没销毁 →
      *   如果同一个 scene 实例被复用,射线会一直被它截住;
      * - addEntity 回调没清空 → 旧组合的 content 引用被持有;
-     * - dockPanel / photoPanels / videoPanels 没清 → 悬空引用。
+     * - photoPanels / videoPanels 没清 → 悬空引用。
      *
      * 现在全部清干净,保证 next 次进入是全新状态。
      */
@@ -2355,10 +2417,6 @@ internal class LightClusterScene {
         // 隐形碰撞面必须销毁(不能只 disable,它体积巨大,残留会挡住一切射线)
         backgroundHitPlane?.let { runCatching { it.destroy() } }
         backgroundHitPlane = null
-        // 工具条面板同样清掉
-        dockPanel = null
-        dockAttached = false
-        lastDockScale = -1f
         // 照片 / 视频面板与播放器
         photoPanels.values.forEach { runCatching { it.destroy() } }
         photoPanels.clear()
