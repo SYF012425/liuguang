@@ -1057,13 +1057,23 @@ fun SpatialDockContent(modifier: Modifier = Modifier) {
 }
 
 /**
- * 工具条图标与文字颜色:纯白。
+ * 工具条图标与文字颜色:中性中灰。
  *
- * 磨砂玻璃(Material.Thick)本身带一点灰调,纯白图标放上去对比度正好,
- * 而且干净 —— 这正是用户认可的那版观感。
- * 不要泛绿:纯白三通道相等,天然不可能泛绿。
+ * ⚠️ 为什么不能用纯白(用户反馈"图标有点看不清"):
+ *   磨砂玻璃底是乳白/浅灰(明度 ~92%),纯白图标明度 100%,
+ *   两者只差 8% —— 在真实环境光照下几乎糊成一片。
+ *
+ * 现在用 #6E7A80(明度约 48%),和乳白底拉开 44% 的明度差,
+ * 在任何环境光下都清晰。
+ *
+ * 色相严格中性:R=110, G=122, B=128,三通道差仅 18,是中性灰 ——
+ * **不会泛绿**(之前 #1E6E8C 就是因为 G 明显偏高才发绿,用户指出过)。
+ * 也不黑(明度 48% 是中等灰,不是黑)、不刺眼。
  */
-private val authInk = Color.White
+private val authInk = Color(0xFF6E7A80)
+
+/** 图标背后的柔光:比底色稍亮一点点,让图标有"浮起来"的层次 */
+private val iconHalo = Color(0x33FFFFFF)
 
 /** 工具条里的水平渐隐分隔线(白色低透明度,磨砂白底上很淡) */
 @Composable
@@ -1096,9 +1106,9 @@ private fun DockDivider() {
 @Composable
 private fun DockItem(
     label: String,
-    // 纯白图标 + 纯白文字(不要绿/黑/灰,用户明确要求)
-    accent: Color = Color.White,
-    glow: Color = Color(0x26FFFFFF),
+    // 中灰文字/图标:和乳白磨砂底拉开明度差(纯白会看不清,用户反馈过)
+    accent: Color = authInk,
+    glow: Color = Color(0x261E6E8C),
     onClick: () -> Unit,
     icon: @Composable () -> Unit,
 ) {
