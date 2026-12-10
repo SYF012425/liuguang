@@ -1166,51 +1166,9 @@ fun HomeStage() {
  *   避免拖动过程中频繁 seek 造成的卡顿和进度回跳。
  * - 时长未就绪时(durMs<=0)不显示进度条,避免出现 0..0 的无效控件。
  */
-/**
- * 视频右上角关闭按钮的**视觉**部分:深色圆钮 + 白色 ✕。
- *
- * ⚠️ 只负责显示。点击由挂在它同一位置的不可见 3D 碰撞球承接
- *    (见 LightClusterScene.attachVideoCloseButton)。
- *
- * 为什么圆底和 ✕ 要在同一个贴片里一起画:
- *   第一版是"3D 深色球 + 贴片白 ✕",实测 ✕ 被球挡住不显示,
- *   只剩一颗深色圆球 —— 用户根本不知道那是个关闭按钮。
- *   现在圆底和叉都由 Compose 画,层次固定,不会再互相遮挡。
- *
- * 视觉参数:
- * - 深色圆底 `#CC0F1419`:视频画面可能很亮(比如天空),白 ✕ 需要深底才读得清
- * - 半透明 80%:不完全遮死画面,still 看得出底下在播什么
- * - 白色 ✕ 26sp + 中等字重:细了看不清,粗了显得笨
- * - 描边 1dp 白 22%:亮画面里靠这圈把圆钮的边界勾出来
- */
-@Composable
-private fun VideoCloseGlyph() {
-    Box(
-        modifier = Modifier.size(56.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(56.dp)
-                .clip(RoundedCornerShape(28.dp))
-                .background(Color(0xCC0F1419))
-                .border(
-                    width = 1.dp,
-                    color = Color(0x38FFFFFF),
-                    shape = RoundedCornerShape(28.dp),
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = "✕",
-                fontSize = 26.sp,
-                fontWeight = FontWeight(600),
-                color = Color.White,
-            )
-        }
-    }
-}
-
+// 注:曾有一个 VideoCloseGlyph() 贴片用来画视频关闭按钮的 ✕,
+// 但贴片挂到视频面板下后完全不渲染(踩了 3 轮),已改为纯 3D 几何体实现,
+// 见 LightClusterScene.attachVideoCloseButton()。
 @Composable
 fun VideoControlPanel() {
     val playing = VideoState.playing.value
