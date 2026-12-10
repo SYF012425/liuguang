@@ -2065,94 +2065,77 @@ private fun cycleVideo() {
 }
 
 // ---------------------------------------------------------------------------
-// 光团名字牌
+// 光团名字
 // ---------------------------------------------------------------------------
 
 /**
- * 光团名字牌的文字色:冷调近白。
+ * 名字的文字色:暖白,不是纯白。
  *
- * 不用纯白(0xFFFFFFFF):纯白在明亮环境里会和真实墙面一起"发飘",
- * 冷调近白略压一点明度,反而更"贴"在暗玻璃上。
+ * 这个应用的主题是"记忆",暖调比冷调更有人味。
+ * 纯白(0xFFFFFFFF)太硬、太像 UI 控件;压一点到暖白,像被光染过。
  */
-private val labelInk = Color(0xFFF2F6FA)
-
-/** 名字牌玻璃底色(上亮下暗),模拟从上方被光照到的玻璃片 */
-private val labelGlassTop = Color(0xD93C4B5C)
-private val labelGlassBottom = Color(0xD9242E3B)
-
-/** 玻璃边缘的一圈高光,没有它就像一块不透明的黑色贴纸 */
-private val labelEdge = Color(0x3DFFFFFF)
-
-/** 名字牌前面的小暖光点,呼应"留光"本身 */
-private val labelSpark = Color(0xFFFFF3DC)
+private val labelInk = Color(0xFFFFF8F0)
 
 /**
- * 飘在光团正上方的名字牌。
+ * 名字的暗影色:极深的冷蓝灰,不是纯黑。
  *
- * ⚠️ 为什么不用磨砂玻璃(backgroundMaterial)做底:
- *   真实环境背景不可控 —— 白墙、阳光、深夜各不相同。
- *   磨砂玻璃在墙上会变成亮白,深色文字在暗房间里又看不见。
- *   名字牌需要**在任何背景下都可读**,所以用半透明深色玻璃 + 浅色文字:
- *   亮墙前它是一块有边缘的深色玻璃,暗处里白字依然清楚。
+ * 用途只是"托字",不是配色 —— 纯黑阴影会把周围压出一圈脏灰,
+ * #101720 更干净,也不会把画面往黑里拉。
+ */
+private val labelShadow = Color(0xFF101720)
+
+/**
+ * 飘在光团上方的名字。
  *
- * ⚠️ 为什么不用纯白裸字(上一版):
- *   20sp 纯白文字直接飘在中性色墙上,明度差几乎为零,
- *   看起来又小又平,用户反馈"文字不好看"就是这个原因。
+ * ⚠️ 为什么没有任何容器(没有胶囊、没有描边、没有光点):
+ *   上一版做成了"顶部白色高光 + 1dp 描边 + 发光圆点 + 全胶囊",
+ *   用户评价"好土" —— 那四样叠在一起正是老式果冻玻璃按钮的配方。
+ *   **名字不该长得像按钮。** 真正的空间界面里,名字是"飘着的字",
+ *   不是一个贴在空气里的控件。
+ *
+ * ⚠️ 为什么用暗影而不是底板:
+ *   裸白字在白墙前会消失(第一版的问题),但套个底板就把字变成了按钮。
+ *   电影字幕早就解决了这个矛盾 —— 用柔和暗影托住亮字,
+ *   亮背景前暗影把字"撑"出来,暗背景前字本身够亮。
+ *   既在任何背景下可读,又完全不出现"容器"的形状。
  */
 @Composable
 private fun MemoryLabel(text: String) {
     if (text.isBlank()) return
-    val shape = RoundedCornerShape(percent = 50)
+    // 两层叠画:底层是扩散的暗影,顶层是清晰的字。
+    // 只靠 Text 自带的 shadow 单层扩散不够厚,叠两层才压得住白墙。
     Box(
-        modifier = Modifier
-            .widthIn(max = 280.dp)
-            // 全圆角胶囊:名字牌的轮廓是"光团的糖衣",不做直角
-            .clip(shape)
-            .background(Brush.verticalGradient(listOf(labelGlassTop, labelGlassBottom)))
-            // 顶部一道更亮的内高光:玻璃的"受光面",没有它整块是平的
-            .background(
-                Brush.verticalGradient(
-                    0f to Color(0x5CFFFFFF),
-                    0.42f to Color(0x0FFFFFFF),
-                    1f to Color(0x00FFFFFF),
-                )
-            )
-            .border(width = 1.dp, color = labelEdge, shape = shape)
-            .padding(start = 18.dp, end = 24.dp, top = 10.dp, bottom = 10.dp),
+        modifier = Modifier.widthIn(max = 300.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            // 暖光点:外圈柔和光晕 + 内圈实心,像光团里漏出的一粒光
-            Box(modifier = Modifier.size(15.dp), contentAlignment = Alignment.Center) {
-                Box(
-                    modifier = Modifier
-                        .size(15.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(
-                            Brush.radialGradient(
-                                listOf(Color(0x70FFF3DC), Color(0x00FFF3DC))
-                            )
-                        )
+        // ---- 底层:同一行字,深色 + 大范围模糊,形成柔和的暗影托底 ----
+        Text(
+            text = text,
+            fontSize = 23.sp,
+            fontWeight = FontWeight(500),
+            letterSpacing = 2.2.sp,
+            color = labelShadow,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            style = androidx.compose.ui.text.TextStyle(
+                shadow = androidx.compose.ui.graphics.Shadow(
+                    color = labelShadow.copy(alpha = 0.92f),
+                    offset = androidx.compose.ui.geometry.Offset(0f, 1f),
+                    blurRadius = 18f,
                 )
-                Box(
-                    modifier = Modifier
-                        .size(5.dp)
-                        .clip(RoundedCornerShape(3.dp))
-                        .background(labelSpark)
-                )
-            }
-            Spacer(modifier = Modifier.width(10.dp))
-            Text(
-                text = text,
-                fontSize = 21.sp,
-                fontWeight = FontWeight(600),
-                // 少量字距让中文不"挤成一坨",这是高级感最便宜的一招
-                letterSpacing = 1.1.sp,
-                color = labelInk,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+            ),
+        )
+        // ---- 顶层:暖白正文,落在暗影正中 ----
+        Text(
+            text = text,
+            fontSize = 23.sp,
+            fontWeight = FontWeight(500),
+            // 字距是"高级感"最省力的一招:中文挤在一起廉价,拉开就从容
+            letterSpacing = 2.2.sp,
+            color = labelInk,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -2185,8 +2168,17 @@ private class LightCluster(position: Vector3, var memory: Memory) {
         components[TransformComponent::class.java]?.setPosition(position)
     }
 
-    fun setLit(lit: Boolean) {
-        if (lit) {
+    /**
+     * 绑定名字实体,并记录它的 Transform 供浮动动画使用。
+     * 名字的高度基准在 cluster 内部维护,外部不需要知道具体数值。
+     */
+    fun bindLabel(entity: Entity) {
+        label = entity
+        labelTransform = entity.components[TransformComponent::class.java]
+        labelTransform?.setPosition(Vector3(0f, labelBaseY, 0f))
+    }
+
+    fun setLit(lit: Boolean) {        if (lit) {
             if (root.components[PointLightComponent::class.java] == null) {
                 root.components.set(light)
             }
@@ -2218,11 +2210,16 @@ private class LightCluster(position: Vector3, var memory: Memory) {
     // 上次算三角函数的时间(毫秒),用于降到 20Hz
     private var lastCalcMs = 0L
     private var cachedS = 0f
+    // 名字的缓慢浮动:和光团呼吸错开相位,避免整体一起"跳"
+    private var labelTransform: TransformComponent? = null
+    private var lastBob = Float.NaN
+    private val labelBaseY = 0.30f
 
     fun animate() {
         // 三角函数按 ~20Hz 重算就够(呼吸周期 3.5 秒,肉眼看不出 60Hz 和 20Hz 的差别)
         val nowMs = System.currentTimeMillis()
-        if (nowMs - lastCalcMs >= 50) {
+        val recompute = nowMs - lastCalcMs >= 50
+        if (recompute) {
             lastCalcMs = nowMs
             val t = (System.nanoTime() - startNanos) / 1_000_000_000.0
             cachedS = (sin(t.toFloat() * 1.8f) + 1f) / 2f
@@ -2239,6 +2236,18 @@ private class LightCluster(position: Vector3, var memory: Memory) {
         if (kotlin.math.abs(li - lastLight) > 0.01f) {
             lastLight = li
             if (hasLight) light.intensity = li
+        }
+        // 名字缓慢上下浮动:幅度 1.2cm、周期 ~5s。
+        // 名字是"飘着的字",给它一点点动,才不会像钉死在空气里的贴纸。
+        // 沿用同一个 20Hz 重算节奏,不额外增加三角函数开销。
+        if (recompute) {
+            val tr = labelTransform ?: return
+            val t2 = (System.nanoTime() - startNanos) / 1_000_000_000.0
+            val bob = labelBaseY + 0.012f * sin(t2.toFloat() * 1.25f + 0.9f)
+            if (lastBob.isNaN() || kotlin.math.abs(bob - lastBob) > 0.0008f) {
+                lastBob = bob
+                tr.setPosition(Vector3(0f, bob, 0f))
+            }
         }
     }
 
@@ -2597,12 +2606,12 @@ internal class LightClusterScene {
         // 幂等:已有父节点且就是该光团,不重复挂
         val existingParent = label.getParent()
         if (existingParent == cluster.root) return
-        // 名字牌浮在光团正上方:光球半径 0.1,再留一点空气感
-        label.components[TransformComponent::class.java]?.setPosition(Vector3(0f, 0.19f, 0f))
+        // 名字浮在光团上方:光球半径 0.1,留出足够空气,
+        // 否则文字会压在球的边缘上,看起来像贴纸没贴住
+        cluster.bindLabel(label)
         // 标签始终面向观察者(billboard)
         label.components.set(LookAtComponent().apply { setViewerAsTarget() })
         cluster.root.addChild(label)
-        cluster.label = label
     }
 
     fun attachSceneModel(root: Entity) {
