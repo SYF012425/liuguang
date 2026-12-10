@@ -2,7 +2,9 @@ package com.liuguang.space.content
 
 import android.content.Context
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -31,6 +33,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.font.FontWeight
 import com.pico.spatial.core.ecs.Entity
 import com.pico.spatial.core.ecs.CollisionComponent
 import com.pico.spatial.core.ecs.InteractableComponent
@@ -938,8 +941,21 @@ fun IntroHud() {
 
     Box(
         modifier = Modifier
-            .width(820.dp)
-            .height(470.dp)
+            // ⚠️ 高度必须容得下"确认页"这个最长的状态,否则底部提示语被裁。
+            //    实测内容高度(vertical 28×2 padding 之外):
+            //      标题行 19sp           ≈ 26dp
+            //      分隔线 + 间距          ≈ 40dp
+            //      LINK START 62sp       ≈ 84dp
+            //      副标题 24sp            ≈ 33dp
+            //      状态行 19sp            ≈ 26dp
+            //      按钮 72dp + 间距 26dp  ≈ 98dp
+            //      底部提示 15sp          ≈ 21dp
+            //      合计                  ≈ 328dp / 加 padding = 384dp
+            //    原来固定 470dp 够用,但按钮从设计 Button 改成 72dp 高的自绘胶囊后
+            //    文字+描边把行高撑大了一点,实测底部提示被切掉半行。
+            //    470 → 520 时底部留白过多,最后定在 490:刚好容下提示语,不剩空档。
+            .width(860.dp)
+            .height(490.dp)
             .clip(RoundedCornerShape(26.dp))
             // 从 90% 提到 97% 不透明:半透明底会让浅色文字继续变灰,
             // 而这块面板是常驻信息区,可读性优先于"透出房间"的通透感。
@@ -977,21 +993,48 @@ fun IntroHud() {
                     val logged = AuthState.currentUser.value != null
                     // 这个高度要和 isConfirmButtonPoint() 里的几何判定对齐;
                     // 改动这里的字号/间距时,记得同步那边的常量。
-                    Button(
-                        onClick = {
-                            if (logged) {
-                                IntroControl.confirm?.invoke()
-                            } else {
-                                // 未登录:先收掉开场,再弹登录窗口
-                                IntroControl.loginInstead?.invoke()
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth().height(72.dp),
+                    //
+                    // ⚠️ 为什么不用 PICO 的 Button(2026-12-10 改):
+                    //   PICO 默认 Button 是**深色胶囊**。这块 LINK 面板本身就是深色(#F70A0E14),
+                    //   实测截图里「进入空间」整个按钮是纯黑色块,和面板糊在一起 ——
+                    //   用户根本看不出那是个按钮,更看不出能点。
+                    //   这个按钮是进入整个应用的唯一入口,必须一眼可辨。
+                    //
+                    //   改成:青色描边 + 半透明青色填充 + 青色文字。
+                    //   青色是这块面板的主色(#7FE7FF),用它做按钮既醒目又统一。
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(72.dp)
+                            .clip(RoundedCornerShape(36.dp))
+                            // 内填充:极淡的青,让按钮"有一块实体感"又不抢文字
+                            .background(Color(0x267FE7FF))
+                            // 描边:1.5dp 青色,这是让按钮从深底里"跳出来"的关键
+                            .border(
+                                width = 1.5.dp,
+                                color = Color(0xB37FE7FF),
+                                shape = RoundedCornerShape(36.dp),
+                            )
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = {
+                                    if (logged) {
+                                        IntroControl.confirm?.invoke()
+                                    } else {
+                                        // 未登录:先收掉开场,再弹登录窗口
+                                        IntroControl.loginInstead?.invoke()
+                                    }
+                                },
+                            ),
+                        contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             text = if (logged) "进入空间  ▸" else "登录  ▸",
                             fontSize = 24.sp,
-                            color = Color.White,
+                            fontWeight = FontWeight(600),
+                            letterSpacing = 2.sp,
+                            color = Color(0xFFBFF3FF),
                         )
                     }
                     Spacer(modifier = Modifier.height(14.dp))
