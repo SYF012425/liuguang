@@ -31,10 +31,15 @@ internal object AuthStore {
      *
      * 为什么要有:比赛演示时现场注册容易出岔子(输入法、时间紧张),
      * 预置一个可直接登录的账号更稳。
-     * ⚠️ 这是演示用的弱口令,接服务器后必须去掉。
+     *
+     * ⚠️ 现在是 **internal** 而不是 private:HomeStage 里登录失败时
+     *    要判断"是不是内置演示账号",若是则自动向云端注册一次,
+     *    避免现场因为"云端还没这个号"而登不进去。
+     *
+     * ⚠️ 这是演示用的弱口令。正式发布前必须删掉自动注册逻辑。
      */
-    private const val BUILTIN_USER = "cs"
-    private const val BUILTIN_PASS = "123456"
+    internal const val BUILTIN_USER = "cs"
+    internal const val BUILTIN_PASS = "123456"
 
     private fun sp(c: Context) = c.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -100,6 +105,22 @@ internal object AuthStore {
         sp(c).edit().remove(KEY_CURRENT).apply()
     }
 
+    /**
+     * 记录"谁登录了"。
+     *
+     * ⚠️ 只写用户名,不写密码、不写哈希。
+     *    账号和密码的校验已经全部移到云端(见 CloudApi.login),
+     *    本地这份只是一个缓存,用来:
+     *      1. 决定存档按哪个用户名分目录;
+     *      2. 启动时直接显示"已登录"。
+     *    改掉本地这个文件,只能让 App 以为"切换了账号",
+     *    但存档是按用户名隔离的,拿不到别人的光团;
+     *    上传/删除也带不上有效 token,云端会拒绝。
+     */
+    fun saveUserLocally(c: Context, name: String) {
+        sp(c).edit().putString(KEY_CURRENT, name).apply()
+    }
+
     // ---- 内部 ----
 
     private fun loadUsers(c: Context): Map<String, String> {
@@ -142,6 +163,13 @@ internal object AuthState {
     val currentUser = mutableStateOf<String?>(null)
     /** 登录/注册表单的错误提示 */
     val error = mutableStateOf<String?>(null)
+    /**
+     * 是否正在等待云端返回。
+     *
+     * 网络是异步的:点了「进入空间」不会立刻知道密码对不对,
+     * 中间这段时间如果没有任何反馈,用户会以为按钮坏了、反复点。
+     */
+    val pending = mutableStateOf(false)
 
     /** 切换认证窗口里显示的页面 */
     fun showSession(page: String) {

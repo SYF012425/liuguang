@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    网络安全配置。
+
+    ⚠️ 为什么需要这个文件:
+        Android 9(API 28)起默认禁止明文 HTTP。
+        我们的服务器是 http://39.96.19.51:8080,不加配置会直接抛
+        "CLEARTEXT communication not permitted"。
+
+    ⚠️ 为什么只放行这一个 IP,而不是全局 cleartextTrafficPermitted="true":
+        全局放行等于对任何 HTTP 站点都不设防。
+        这里精确到单个 IP + 单个端口,把攻击面缩到最小。
+
+    ⚠️ 为什么不用 HTTPS:
+        服务器在阿里云境内,域名必须 ICP 备案才能走 443。
+        dpdns.org 不是我们的域名,备不了;备案也要 1-3 周,赛期来不及。
+        所以这是**赛期内的明确取舍**:
+          能用、可控、只放行一个地址,比"做不完的 HTTPS"更有价值。
+        正式上线时:申请备案域名 → 签 Let's Encrypt 证书 → 删掉这段配置。
+-->
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">39.96.19.51</domain>
+        <domain includeSubdomains="false">10.0.2.2</domain>
+    </domain-config>
+    <!-- 其余全部保持默认(禁止明文) -->
+    <base-config cleartextTrafficPermitted="false" />
+</network-security-config>

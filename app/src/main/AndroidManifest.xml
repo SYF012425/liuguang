@@ -2,7 +2,20 @@
 <manifest
     xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
+    <!--
+        网络权限:公开光团要同步到云端(http://39.96.19.51:8080)。
+        私密光团永不上传,这条权限只为"公开"这个能力服务。
+
+        ⚠️ 为什么用明文 HTTP:
+           服务器在阿里云境内,域名必须 ICP 备案才能走 443。
+           dpdns.org 不是我们的域名,备不了,赛期内也来不及。
+           所以走 IP:8080 + network_security_config 精确放行这一个地址。
+           正式上线必须换成 HTTPS。
+    -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <application
+        android:networkSecurityConfig="@xml/network_security_config"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_spatial_launcher"

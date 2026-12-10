@@ -1,0 +1,41 @@
+[Unit]
+Description=Liuguang Public Orbits Sync Service
+Documentation=https://github.com/your/liuguang
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+Group=root
+WorkingDirectory=/opt/liuguang
+
+Environment=LIUGUANG_PORT=8080
+Environment=LIUGUANG_DB=/opt/liuguang/data/liuguang.db
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+
+ExecStart=/usr/bin/python3 /opt/liuguang/liuguang_server.py
+
+# 崩溃自动重启。服务器只有 1.7G 内存,Python 进程本身占不到 50M,
+# 真正的风险是偶发异常 —— 重启比人工介入快。
+Restart=always
+RestartSec=3
+# 10 分钟内重启超过 5 次就放弃,避免疯狂重启刷日志
+StartLimitBurst=5
+StartLimitIntervalSec=600
+
+# 日志走 journald,方便 journalctl -u liuguang 查看
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=liuguang
+
+# 限制:这是个无鉴权的内测服务,尽量缩小它能造成的破坏
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/opt/liuguang/data
+
+[Install]
+WantedBy=multi-user.target

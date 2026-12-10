@@ -97,7 +97,7 @@ fun LoginContent() {
     val nav = LocalSpatialNavigator.current
     var name by remember { mutableStateOf(TextFieldValue("")) }
     var password by remember { mutableStateOf(TextFieldValue("")) }
-    var error by remember { mutableStateOf<String?>(null) }
+    val error = AuthState.error.value
     val scroll = rememberScrollState()
 
     Column(
@@ -130,7 +130,7 @@ fun LoginContent() {
                 value = name,
                 onValueChange = {
                     name = it
-                    error = null
+                    AuthState.error.value = null
                 },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
@@ -143,7 +143,7 @@ fun LoginContent() {
                 value = password,
                 onValueChange = {
                     password = it
-                    error = null
+                    AuthState.error.value = null
                 },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
@@ -169,25 +169,32 @@ fun LoginContent() {
         //    它是深灰胶囊,在这块乳白磨砂上虽然能看见,但**看不出是主操作** ——
         //    整个页面唯一该突出的东西,反而最没存在感。
         //    改成实心深青胶囊:浅底上对比最强,且和品牌色一致。
+        //
+        // ⚠️ 点击后不能立刻判定成功/失败:
+        //    密码校验在云端(异步),要等服务器返回。
+        //    所以这里只负责"发起请求",结果由 AuthState.error / currentUser
+        //    异步回填,界面自己重组。
+        val pending = AuthState.pending.value
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(58.dp)
                 .clip(RoundedCornerShape(29.dp))
-                .background(authAccent)
-                .clickable {
-                    val err = AuthControl.login?.invoke(name.text.trim(), password.text)
-                    if (err == null) {
-                        error = null
-                        AuthState.currentUser.value = name.text.trim()
+                .background(if (pending) authAccent.copy(alpha = 0.55f) else authAccent)
+                .clickable(enabled = !pending) {
+                    // 触发云端登录。返回 null 只表示"已受理",不是"登录成功"。
+                    val base = name.text.trim()
+                    if (base.isNotEmpty()) {
+                        AuthState.error.value = null
+                        AuthControl.login?.invoke(base, password.text)
                     } else {
-                        error = err
+                        AuthState.error.value = "请输入用户名"
                     }
                 },
             contentAlignment = Alignment.Center,
         ) {
             Text(
-                text = "进入空间",
+                text = if (pending) "正在验证…" else "进入空间",
                 fontSize = 20.sp,
                 fontWeight = FontWeight(600),
                 letterSpacing = 1.5.sp,
@@ -206,7 +213,7 @@ fun LoginContent() {
                 .clickable {
                     name = TextFieldValue("cs")
                     password = TextFieldValue("123456")
-                    error = null
+                    AuthState.error.value = null
                 }
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.Center,
@@ -248,7 +255,7 @@ fun RegisterContent() {
     var name by remember { mutableStateOf(TextFieldValue("")) }
     var password by remember { mutableStateOf(TextFieldValue("")) }
     var password2 by remember { mutableStateOf(TextFieldValue("")) }
-    var error by remember { mutableStateOf<String?>(null) }
+    val error = AuthState.error.value
     val scroll = rememberScrollState()
 
     Column(
@@ -279,7 +286,7 @@ fun RegisterContent() {
                 value = name,
                 onValueChange = {
                     name = it
-                    error = null
+                    AuthState.error.value = null
                 },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
@@ -292,7 +299,7 @@ fun RegisterContent() {
                 value = password,
                 onValueChange = {
                     password = it
-                    error = null
+                    AuthState.error.value = null
                 },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
@@ -305,7 +312,7 @@ fun RegisterContent() {
                 value = password2,
                 onValueChange = {
                     password2 = it
-                    error = null
+                    AuthState.error.value = null
                 },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
@@ -328,29 +335,28 @@ fun RegisterContent() {
         Spacer(modifier = Modifier.height(18.dp))
 
         // 同登录页:实心深青胶囊,让主操作在浅底上最突出
+        // 同样是异步:注册校验在云端,点击后等服务器返回
+        val pendingReg = AuthState.pending.value
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(58.dp)
                 .clip(RoundedCornerShape(29.dp))
-                .background(authAccent)
-                .clickable {
+                .background(if (pendingReg) authAccent.copy(alpha = 0.55f) else authAccent)
+                .clickable(enabled = !pendingReg) {
                     if (password.text != password2.text) {
-                        error = "两次输入的密码不一致"
+                        AuthState.error.value = "两次输入的密码不一致"
+                    } else if (name.text.trim().isEmpty()) {
+                        AuthState.error.value = "请输入用户名"
                     } else {
-                        val err = AuthControl.register?.invoke(name.text.trim(), password.text)
-                        if (err == null) {
-                            error = null
-                            AuthState.currentUser.value = name.text.trim()
-                        } else {
-                            error = err
-                        }
+                        AuthState.error.value = null
+                        AuthControl.register?.invoke(name.text.trim(), password.text)
                     }
                 },
             contentAlignment = Alignment.Center,
         ) {
             Text(
-                text = "创建并进入",
+                text = if (pendingReg) "正在创建…" else "创建并进入",
                 fontSize = 20.sp,
                 fontWeight = FontWeight(600),
                 letterSpacing = 1.5.sp,

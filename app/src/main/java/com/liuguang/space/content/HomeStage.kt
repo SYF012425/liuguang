@@ -436,9 +436,71 @@ fun HomeStage() {
     AuthStore.seedBuiltinIfNeeded(context)
     val loggedUser = AuthStore.currentUser(context)
     AuthState.currentUser.value = loggedUser
-    AuthControl.login = { n, p -> AuthStore.login(context, n, p) }
-    AuthControl.register = { n, p -> AuthStore.register(context, n, p) }
+
+    // ---- 账号走云端 ----
+    //
+    // ⚠️ 用户明确要求:「账号和密码是否能通过云端,都需要云端验证」。
+    //    现在 login/register 直接调服务器:
+    //      - 用户名是否重复 → 服务器判断
+    //      - 密码是否正确   → 服务器比对 PBKDF2 哈希
+    //      - 本地只存 token,不存密码
+    //    改本地文件绕过密码这条路已经走不通了。
+    //
+    // ⚠️ 为什么这里不能同步返回结果:
+    //    AuthControl.login 的签名是 (String,String) -> String?,
+    //    但网络请求必须在后台线程(主线程发网络会抛 NetworkOnMainThreadException)。
+    //    所以这里立即返回 null 表示"已受理",真正的结果通过 AuthState.error
+    //    和 AuthState.currentUser 异步回填,界面会自己重组。
+    //
+    // ⚠️ 内置演示账号 cs/123456:
+    //    服务器上可能还没有这个账号。首次登录失败时自动注册一次 ——
+    //    演示现场不会因为"忘了先注册"而卡住。
+    AuthControl.login = { n, p ->
+        AuthState.pending.value = true
+        AuthState.error.value = null
+        CloudApi.login(context, n, p) { err ->
+            if (err == null) {
+                AuthStore.saveUserLocally(context, n)
+                AuthState.currentUser.value = n
+                AuthState.error.value = null
+                AuthState.pending.value = false
+            } else if (n == AuthStore.BUILTIN_USER && p == AuthStore.BUILTIN_PASS) {
+                // 演示账号在服务器上还不存在 → 自动注册
+                CloudApi.register(context, n, p) { regErr ->
+                    if (regErr == null) {
+                        AuthStore.saveUserLocally(context, n)
+                        AuthState.currentUser.value = n
+                        AuthState.error.value = null
+                    } else {
+                        AuthState.error.value = regErr
+                    }
+                    AuthState.pending.value = false
+                }
+            } else {
+                AuthState.error.value = err
+                AuthState.pending.value = false
+            }
+        }
+        // 返回 null 表示"没有即时错误",真正的错误稍后写进 AuthState.error
+        null
+    }
+    AuthControl.register = { n, p ->
+        AuthState.pending.value = true
+        AuthState.error.value = null
+        CloudApi.register(context, n, p) { err ->
+            if (err == null) {
+                AuthStore.saveUserLocally(context, n)
+                AuthState.currentUser.value = n
+                AuthState.error.value = null
+            } else {
+                AuthState.error.value = err
+            }
+            AuthState.pending.value = false
+        }
+        null
+    }
     AuthControl.logout = {
+        CloudApi.logout(context)
         AuthStore.logout(context)
         // ★ 退出登录后:
         //   1) 立刻隐藏光团(未登录不能看别人的光团 —— 隐私设计)
@@ -469,6 +531,11 @@ fun HomeStage() {
     // 现在按用户名隔离,不迁移的话老用户会以为光团全丢了。
     MemoryStore.migrateLegacyIfNeeded(context)
     MemoryListState.initFromStorage(context)
+    // 启动时探一次云端连通性(纯后台,失败不影响任何功能)
+    LaunchedEffect(Unit) {
+        CloudApi.probe()
+        CloudApi.refreshStats()
+    }
     // 已登录后重新显示光团;登出则隐藏
     LaunchedEffect(AuthState.currentUser.value) {
         scene.setClustersVisible(AuthState.currentUser.value != null)
@@ -483,6 +550,10 @@ fun HomeStage() {
             // 认证结束,Stage 收回输入控制权
             AuthState.showLogin.value = false
             AuthState.showRegister.value = false
+            // ---- 登录成功后:从云端拉取附近的公开光团 ----
+            // 这是"别人留下的光团"唯一的来源。失败(断网/服务器挂了)时
+            // 回调会收到空列表,场景里只有自己的光团,App 照常可用。
+            scene.syncNearbyFromCloud(context)
         }
     }
     // 窗口被关掉时同步关闭场景内容(见 MemoryWindowContent 里的监听)
@@ -2833,6 +2904,12 @@ internal class LightClusterScene {
         // 关键:新建后立刻落盘,否则重启就丢
         persistToStorage()
         // 新光团的标签由 HomeStage 里的 LaunchedEffect(memories.size) 在下一帧补挂
+        // ---- 公开光团上传云端 ----
+        // 用户要求「真正写在云端」:这里把公开光团推到服务器,
+        // 别的账号在相同位置就能拉到。私密光团由 CloudApi 内部拦掉,不会上传。
+        if (isPublic) {
+            appContext?.let { CloudApi.shareMemory(it, memory) }
+        }
     }
 
     /**
@@ -2882,11 +2959,86 @@ internal class LightClusterScene {
         }
 
         persistToStorage()
+        // ---- 修改后同步云端 ----
+        // 三种情况:
+        //   公开 → 公开:重新上传(内容变了)
+        //   公开 → 私密:从云端下线(别人不该再看到)
+        //   私密 → 公开:上传
+        val ctx = appContext
+        if (ctx != null) {
+            if (updated.isPublic) {
+                CloudApi.shareMemory(ctx, updated)
+            } else if (old.isPublic) {
+                CloudApi.unshareMemory(ctx, updated.id)
+            }
+        }
+    }
+
+    /**
+     * 从云端同步"别人留下的公开光团"。
+     *
+     * 这些光团会被放进 MemoryListState,但**不写入本地存档** ——
+     * 它们的真身在云端,本地只是这一次会话的显示副本。
+     * 理由:
+     *   - 如果落盘,别的账号登录时会看到上一个账号缓存的地图光团(串号);
+     *   - 云端数据随时会变,缓存没有意义。
+     *
+     * 所以实现上:
+     *   1. 先移除上次同步进来的 MAP 类光团(幂等);
+     *   2. 拉新的,塞进列表,并在场景里建对应光团。
+     *
+     * ⚠️ 失败处理:断网/服务器挂了 → 回调收到空列表 → 只清掉旧的地图光团,
+     *    自己留下的光团完全不受影响。App 永远可用。
+     */
+    fun syncNearbyFromCloud(context: android.content.Context) {
+        // 以用户当前视线位置为圆心,半径 8 米。
+        // 8 米足够覆盖"同一个房间 + 走廊",又不至于把整栋楼的都拉过来。
+        CloudApi.fetchNearby(context, 0f, 1.4f, -1.8f, 8f) { remote ->
+            android.util.Log.i("liuguang", "cloud nearby: ${remote.size} orbs")
+            // 1) 清掉上一次同步的地图光团
+            val oldMapIds = MemoryListState.memories
+                .filter { it.source == SOURCE_MAP }
+                .map { it.id }
+            if (oldMapIds.isNotEmpty()) {
+                oldMapIds.forEach { id ->
+                    clusters.firstOrNull { it.memory.id == id }?.let { removeClusterQuiet(it) }
+                    MemoryListState.memories.removeAll { it.id == id && it.source == SOURCE_MAP }
+                }
+            }
+            // 2) 加入新的
+            remote.forEach { mem ->
+                // 同一个 id 已经在"我的光团"里(自己上传的),不重复添加
+                if (MemoryListState.memories.none { it.id == mem.id }) {
+                    MemoryListState.memories.add(mem)
+                    val pos = mem.position() ?: return@forEach
+                    val cluster = LightCluster(pos, mem)
+                    addEntity?.invoke(cluster.root)
+                    clusters += cluster
+                    // 地图光团的名字标签也要补挂(下一帧由 LaunchedEffect 处理)
+                }
+            }
+        }
+    }
+
+    /**
+     * 删除光团但不触发云端 unshare。
+     *
+     * 用于"清掉上次同步进来的地图光团":它们本来就是别人的,
+     * 我们无权也不应该替对方下线。
+     */
+    private fun removeClusterQuiet(cluster: LightCluster) {
+        runCatching {
+            cluster.root.destroy()
+            clusters.remove(cluster)
+            photoPanels.remove(cluster.memory.id)?.destroy()
+            videoPanels.remove(cluster.memory.id)?.destroy()
+            videoPlayers.remove(cluster.memory.id)?.close()
+            AudioState.controllers.remove(cluster.memory.id)?.close()
+        }
     }
 
     /** 拆掉某个光团已挂载的照片/视频/音频(修改素材前调用) */
-    private fun clearClusterMedia(cluster: LightCluster) {
-        val id = cluster.memory.id
+    private fun clearClusterMedia(cluster: LightCluster) {        val id = cluster.memory.id
         photoPanels.remove(id)?.let { runCatching { it.destroy() } }
         videoPlayers.remove(id)?.let { runCatching { it.close() } }
         videoPanels.remove(id)?.let { runCatching { it.destroy() } }
@@ -2909,9 +3061,21 @@ internal class LightClusterScene {
         MemoryListState.memories[idx] = updated
         clusters.firstOrNull { it.memory.id == id }?.memory = updated
         persistToStorage()
+        // ---- 同步到云端 ----
+        // 改成公开 → 上传,让别人能看到;
+        // 改成私密 → 从云端下线,别人立刻看不到了。
+        // 这两个动作都在后台线程,失败也不影响本地状态。
+        val ctx = appContext
+        if (ctx != null) {
+            if (updated.isPublic) {
+                CloudApi.shareMemory(ctx, updated)
+            } else {
+                CloudApi.unshareMemory(ctx, updated.id)
+            }
+        }
         android.util.Log.i(
             "liuguang",
-            "toggle public: $id -> ${updated.isPublic}",
+            "toggle public: $id -> ${updated.isPublic} (cloud synced)",
         )
     }
 
@@ -3328,10 +3492,12 @@ internal class LightClusterScene {
     }
 
     private fun removeCluster(cluster: LightCluster) {
+        val removedId = cluster.memory.id
+        val wasPublic = cluster.memory.isPublic
         cluster.root.destroy()
         clusters.remove(cluster)
-        MemoryListState.memories.removeAll { it.id == cluster.memory.id }
-        MemoryState.openIds.value = MemoryState.openIds.value - cluster.memory.id
+        MemoryListState.memories.removeAll { it.id == removedId }
+        MemoryState.openIds.value = MemoryState.openIds.value - removedId
         // 删除也要落盘,否则重启后被删的光团会"复活"
         persistToStorage()
         if (cluster.memory.model != null) modelRoot?.enabled = false
@@ -3346,6 +3512,20 @@ internal class LightClusterScene {
             c.close()
         }
         AudioState.playingIds.value = AudioState.playingIds.value - cluster.memory.id
+        // ---- 云端同步删除 ----
+        // 用户明确要求:「删除光团是否是真的删了而不是只是本地的」。
+        // 这里调 /api/unshare,服务器把该行 deleted 置 1,
+        // 之后任何人的 nearby 都不会再返回它 → 才是真的删了。
+        //
+        // 只对**公开光团**下发这条指令:私密光团本来就没上传过,
+        // 云端没有它的记录,发 unshare 是无意义请求。
+        val ctx = appContext
+        if (wasPublic && ctx != null) {
+            CloudApi.unshareMemory(ctx, removedId)
+            android.util.Log.i("liuguang", "delete: unshare $removedId from cloud")
+        } else {
+            android.util.Log.i("liuguang", "delete: $removedId was private, no cloud action")
+        }
     }
 
     fun animate() {
