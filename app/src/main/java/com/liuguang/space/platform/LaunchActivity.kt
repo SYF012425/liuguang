@@ -73,6 +73,24 @@ class LaunchActivity : SpatialLaunchActivity() {
                     android.util.Log.i("liuguang", "DEBUG_PROFILE received")
                     com.liuguang.space.content.DockControl.debugProfile?.invoke()
                 }
+                "com.liuguang.DEBUG_EDIT_FIRST" -> {
+                    // 调试专用:对第一个光团触发「修改内容」流程,
+                    // 用于验证打开的是完整表单页而不是命名页。
+                    android.util.Log.i("liuguang", "DEBUG_EDIT_FIRST received")
+                    val first = com.liuguang.space.content.MemoryListState.memories.firstOrNull()
+                    if (first != null) {
+                        com.liuguang.space.content.ProfileControl.edit?.invoke(first.id)
+                    }
+                }
+                "com.liuguang.DEBUG_RENAME_FIRST" -> {
+                    // 调试专用:对第一个光团触发「重命名」流程,验证只改名字。
+                    android.util.Log.i("liuguang", "DEBUG_RENAME_FIRST received")
+                    val first = com.liuguang.space.content.MemoryListState.memories.firstOrNull()
+                    if (first != null) {
+                        com.liuguang.space.content.MenuState.targetId.value = first.id
+                        com.liuguang.space.content.MenuState.renameRequested.value = true
+                    }
+                }
             }
         }
     }
@@ -114,6 +132,16 @@ class LaunchActivity : SpatialLaunchActivity() {
         registerReceiver(
             debugReceiver,
             IntentFilter("com.liuguang.DEBUG_PROFILE"),
+            Context.RECEIVER_EXPORTED,
+        )
+        registerReceiver(
+            debugReceiver,
+            IntentFilter("com.liuguang.DEBUG_EDIT_FIRST"),
+            Context.RECEIVER_EXPORTED,
+        )
+        registerReceiver(
+            debugReceiver,
+            IntentFilter("com.liuguang.DEBUG_RENAME_FIRST"),
             Context.RECEIVER_EXPORTED,
         )
     }

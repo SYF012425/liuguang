@@ -766,8 +766,16 @@ fun HomeStage() {
         }
     }
 
-    // 监听"修改请求":菜单里点修改后,打开 create_window 并预填原有内容,
-    // 进入**编辑模式**(可以改标题/内容/命名/素材/公开私密)。
+    // 监听"修改请求":菜单里点「修改」→ 打开**编辑页**(标题/内容/素材/命名/可见性全都能改)。
+    //
+    // ⚠️ 这里以前有个严重混淆:点「修改」也走 CreateState.naming 分支,
+    //    结果打开的是**命名页**(只显示"给这个光团命名" + 可见性),
+    //    标题、内容、素材根本看不到 —— 用户报"长按光团需要可以修改内容",
+    //    根因就是"修改"和"重命名"走了同一个 naming 分支。
+    //
+    // 现在严格分开:
+    //   renameRequested → 只改名字(命名页)
+    //   editRequested   → 改全部内容(编辑页,走 naming=false 的完整表单)
     LaunchedEffect(MenuState.editRequested.value) {
         if (MenuState.editRequested.value) {
             val id = MenuState.targetId.value
@@ -786,10 +794,11 @@ fun HomeStage() {
                     CreateState.model.value = mem.model
                     CreateState.video.value = mem.video
                     CreateState.isPublic.value = mem.isPublic
-                    // 标记编辑模式 + 目标 id
+                    // ★ 关键区别:编辑模式走**完整表单页**(naming=false),
+                    //   而不是命名页 —— 这样标题/内容/素材都能改。
                     CreateState.editTargetId.value = id
-                    CreateState.naming.value = true   // 直接进命名/编辑页
-                    CreateState.renameTargetId.value = null  // 不走纯重命名流程
+                    CreateState.naming.value = false
+                    CreateState.renameTargetId.value = null
 
                     navigator.closeWindowContainer("menu_window")
                     navigator.openWindowContainer("create_window")
@@ -801,18 +810,26 @@ fun HomeStage() {
         }
     }
 
-    // 监听"重命名请求":菜单里点重命名后,打开命名窗口预填当前名字
+    // 监听"重命名请求":菜单里点「重命名」→ 只改名字。
+    //
+    // ⚠️ 和「修改」严格区分:
+    //   重命名 = 只改 name 一个字段,走 naming 页(名字 + 可见性)
+    //   修改   = 改全部内容,走完整表单页
+    // 两者共用 create_window,靠 naming / editTargetId 两个标记区分流程。
     LaunchedEffect(MenuState.renameRequested.value) {
         if (MenuState.renameRequested.value) {
             val id = MenuState.targetId.value
             if (id != null) {
-                // 预填当前名字
                 val mem = MemoryListState.memories.firstOrNull { it.id == id }
-                CreateState.name.value = androidx.compose.ui.text.input.TextFieldValue(mem?.name ?: "")
+                CreateState.name.value =
+                    androidx.compose.ui.text.input.TextFieldValue(mem?.name ?: "")
                 CreateState.renameTargetId.value = id
+                // ★ 必须清掉编辑标记,否则会同时具备"重命名"和"编辑"两种身份
+                CreateState.editTargetId.value = null
                 CreateState.naming.value = true
                 navigator.closeWindowContainer("menu_window")
                 navigator.openWindowContainer("create_window")
+                android.util.Log.i("liuguang", "rename mode opened for $id")
             }
             MenuState.renameRequested.value = false
             MenuState.targetId.value = null
@@ -1631,6 +1648,17 @@ fun MenuWindowContent() {
             )
         }
         Spacer(modifier = Modifier.height(18.dp))
+
+        // ---- 修改:改内容(标题/内容/素材/名字/可见性全都能改)----
+        Button(
+            onClick = { MenuState.editRequested.value = true },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(text = "修改内容", fontSize = 22.sp)
+        }
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // ---- 重命名:只改名字 ----
         Button(
             onClick = { MenuState.renameRequested.value = true },
             modifier = Modifier.fillMaxWidth(),
@@ -1638,20 +1666,13 @@ fun MenuWindowContent() {
             Text(text = "重命名", fontSize = 22.sp)
         }
         Spacer(modifier = Modifier.height(14.dp))
+
+        // ---- 删除 ----
         Button(
             onClick = { MenuState.deleteRequested.value = true },
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text(text = "删除", fontSize = 22.sp)
-        }
-        Spacer(modifier = Modifier.height(14.dp))
-        Button(
-            onClick = {
-                MenuState.editRequested.value = true
-            },
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(text = "修改", fontSize = 22.sp)
         }
     }
 }
@@ -1679,16 +1700,28 @@ fun CreateWindowContent() {
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
         if (CreateState.naming.value) {
-            // 第二步:给光团命名 + 选择公开/私密
+            // 第二步:命名页
+            // 两种用途共用:
+            //   新建 → 给新光团命名 + 选可见性
+            //   重命名 → 只改名字(可见性也能顺手改)
+            val renaming = CreateState.renameTargetId.value != null
             Column {
                 Box(
                     modifier = Modifier.fillMaxWidth(),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(text = "留光", fontSize = 36.sp, color = Color.White)
+                    Text(
+                        text = if (renaming) "重命名" else "留光",
+                        fontSize = 36.sp,
+                        color = Color.White,
+                    )
                 }
                 Spacer(modifier = Modifier.height(24.dp))
-                Text(text = "给这个光团命名", fontSize = 18.sp, color = Color.White)
+                Text(
+                    text = if (renaming) "给这个光团换一个名字" else "给这个光团命名",
+                    fontSize = 18.sp,
+                    color = Color.White,
+                )
                 Spacer(modifier = Modifier.height(10.dp))
                 TextField(
                     value = CreateState.name.value,
@@ -1731,7 +1764,9 @@ fun CreateWindowContent() {
                 }
                 Spacer(modifier = Modifier.height(24.dp))
             }
-            // 底部:确认(新建) / 保存修改(编辑模式)
+            // 底部按钮
+            // 注意:编辑模式**不会**走到这里(它在上一步表单页直接提交),
+            // 所以这里只有两种:新建「确认创建」/ 重命名「保存名称」。
             Box(
                 modifier = Modifier.fillMaxWidth(),
                 contentAlignment = Alignment.Center,
@@ -1740,10 +1775,8 @@ fun CreateWindowContent() {
                     onClick = { CreateState.pending.value = true },
                     modifier = Modifier,
                 ) {
-                    // 编辑模式显示「保存修改」,新建显示「确认创建」
-                    val editing = CreateState.editTargetId.value != null
                     Text(
-                        text = if (editing) "保存修改" else "确认创建",
+                        text = if (renaming) "保存名称" else "确认创建",
                         fontSize = 18.sp,
                         color = Color.White,
                     )
@@ -1751,12 +1784,19 @@ fun CreateWindowContent() {
             }
         } else {
             // 第一步:填写内容
+            // 新建和编辑共用这一页(编辑时各字段已预填),
+            // 只有标题和底部按钮文案不同。
+            val editing = CreateState.editTargetId.value != null
             Column {
                 Box(
                     modifier = Modifier.fillMaxWidth(),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(text = "留光", fontSize = 36.sp, color = Color.White)
+                    Text(
+                        text = if (editing) "修改光团" else "留光",
+                        fontSize = 36.sp,
+                        color = Color.White,
+                    )
                 }
                 Spacer(modifier = Modifier.height(22.dp))
 
@@ -1821,18 +1861,68 @@ fun CreateWindowContent() {
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(text = selectedText, fontSize = 15.sp, color = Color.White)
                 }
+
+                // ---- 编辑模式:名字和可见性直接在这一页改 ----
+                // 新建时这两项走"下一步:命名"页;
+                // 编辑时没必要再翻一页,就地改完直接保存更顺。
+                if (editing) {
+                    Spacer(modifier = Modifier.height(18.dp))
+                    Text(text = "名字", fontSize = 16.sp, color = Color.White.copy(alpha = 0.9f))
+                    Spacer(modifier = Modifier.height(6.dp))
+                    TextField(
+                        value = CreateState.name.value,
+                        onValueChange = { CreateState.name.value = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                    )
+
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Text(text = "谁能看见", fontSize = 16.sp, color = Color.White.copy(alpha = 0.9f))
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        VisibilityOption(
+                            title = "仅自己",
+                            desc = "只有你能看见",
+                            selected = !CreateState.isPublic.value,
+                            modifier = Modifier.weight(1f),
+                            onClick = { CreateState.isPublic.value = false },
+                        )
+                        VisibilityOption(
+                            title = "公开",
+                            desc = "路过的人都能看见",
+                            selected = CreateState.isPublic.value,
+                            modifier = Modifier.weight(1f),
+                            onClick = { CreateState.isPublic.value = true },
+                        )
+                    }
+                }
             }
 
-            // 底部中间:"下一步"按钮 → 进入命名步骤
+            // 底部按钮:新建 → 下一步命名;编辑 → 直接保存
             Box(
                 modifier = Modifier.fillMaxWidth(),
                 contentAlignment = Alignment.Center,
             ) {
                 Button(
-                    onClick = { CreateState.naming.value = true },
+                    onClick = {
+                        if (editing) {
+                            // 编辑模式:直接提交保存(不经过命名页)
+                            CreateState.pending.value = true
+                        } else {
+                            // 新建:进入命名步骤
+                            CreateState.naming.value = true
+                        }
+                    },
                     modifier = Modifier,
                 ) {
-                    Text(text = "下一步:命名", fontSize = 18.sp, color = Color.White)
+                    Text(
+                        text = if (editing) "保存修改" else "下一步:命名",
+                        fontSize = 18.sp,
+                        color = Color.White,
+                    )
                 }
             }
         }
