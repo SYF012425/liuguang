@@ -459,6 +459,9 @@ fun HomeStage() {
     }
 
     // 启动即从本地存档恢复记忆(必须在 scene.bind() 之前,否则光团会被创建两次)
+    // 先做一次旧数据迁移:老版本把所有人光团存在同一个 key 里,
+    // 现在按用户名隔离,不迁移的话老用户会以为光团全丢了。
+    MemoryStore.migrateLegacyIfNeeded(context)
     MemoryListState.initFromStorage(context)
     // 已登录后重新显示光团;登出则隐藏
     LaunchedEffect(AuthState.currentUser.value) {
@@ -1649,10 +1652,16 @@ fun MenuWindowContent() {
     ) {
         Text(text = "光团操作", fontSize = 30.sp, color = Color.White)
         // 状态行:公开 / 私密
+        //
+        // ⚠️ 文案必须如实描述当前能力(2026-12-10 修):
+        //   原来写「公开 · 路过的人都能看见」,但当前还没有服务器,
+        //   别的设备根本收不到 —— 这是一句做不到的承诺。
+        //   现在改为说明"标记为公开,分享功能接入后别人可见",
+        //   既有期待又不撒谎。服务器接入后把这两句换回"路过的人都能看见"。
         if (targetMem != null) {
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = if (targetMem.isPublic) "● 公开 · 路过的人都能看见"
+                text = if (targetMem.isPublic) "● 公开 · 其他人可见(分享已在开发中)"
                 else "○ 仅自己 · 只有你能看见",
                 fontSize = 15.sp,
                 color = Color.White.copy(alpha = 0.75f),
@@ -1770,9 +1779,12 @@ fun CreateWindowContent() {
                         onClick = { CreateState.isPublic.value = false },
                     )
                     // 公开
+                    // ⚠️ desc 必须如实:当前没有服务器,别人收不到。
+                    //    写"路过这里的人都能看见"是做不到的承诺,被人一测就穿帮。
+                    //    服务器接入后改回"路过这里的人都能看见"。
                     VisibilityOption(
                         title = "公开",
-                        desc = "路过这里的人都能看见",
+                        desc = "标记为可分享 · 同步功能开发中",
                         selected = CreateState.isPublic.value,
                         modifier = Modifier.weight(1f),
                         onClick = { CreateState.isPublic.value = true },
@@ -1908,7 +1920,8 @@ fun CreateWindowContent() {
                         )
                         VisibilityOption(
                             title = "公开",
-                            desc = "路过的人都能看见",
+                            // 同创建页:如实描述,不承诺做不到的事
+                            desc = "标记为可分享 · 同步功能开发中",
                             selected = CreateState.isPublic.value,
                             modifier = Modifier.weight(1f),
                             onClick = { CreateState.isPublic.value = true },

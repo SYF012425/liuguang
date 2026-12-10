@@ -27,13 +27,36 @@ import org.json.JSONObject
  */
 internal object MemoryStore {
     private const val FILE = "liuguang_memories"
-    private const val KEY = "memories_json"
+    /** 未登录时用的 key(理论上进不了主界面,兜底用) */
+    private const val KEY_GUEST = "memories_json_guest"
 
     private fun sp(c: Context) = c.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
+    /**
+     * 当前账号对应的存档 key。
+     *
+     * ⚠️ 为什么 key 必须带用户名(2026-12-10 修复的真实缺陷):
+     *   原来所有账号共用同一个 `memories_json`,结果同一台设备上换个账号登录,
+     *   **能看到上一个账号的全部光团,包括标着「仅自己」的**。
+     *   实测:cs 建了 6 个光团(其中 4 个私密),换成 xiaoming 登录后,
+     *   6 个全部照常出现 —— 隐私设计完全失效。
+     *
+     *   光团是隐私,这是「留光」存在的理由。
+     *   所以存档必须按账号隔离:每个用户名一个独立的 key。
+     *
+     * 用户名里理论上可能含有 SharedPreferences 不喜欢被当 key 前缀的字符,
+     * 这里统一做一次转义,避免极端用户名把存档写坏。
+     */
+    private fun keyFor(c: Context): String {
+        val user = AuthStore.currentUser(c)
+        if (user.isNullOrEmpty()) return KEY_GUEST
+        val safe = user.replace(Regex("[^A-Za-z0-9_\\-\\u4e00-\\u9fa5]"), "_")
+        return "memories_json_$safe"
+    }
+
     /** 读取已保存的记忆列表;没有数据时返回空列表(不返回演示数据) */
     fun load(c: Context): List<Memory> {
-        val raw = sp(c).getString(KEY, null) ?: return emptyList()
+        val raw = sp(c).getString(keyFor(c), null) ?: return emptyList()
         return runCatching {
             val arr = JSONArray(raw)
             buildList {
@@ -99,15 +122,40 @@ internal object MemoryStore {
                     }
                 )
             }
-            sp(c).edit().putString(KEY, arr.toString()).apply()
+            sp(c).edit().putString(keyFor(c), arr.toString()).apply()
         }.onFailure {
             android.util.Log.e("liuguang", "MemoryStore.save failed: ${it.message}")
         }
     }
 
-    /** 清空(用于调试或"重置"功能) */
+    /** 清空**当前账号**的存档(用于调试或"重置"功能) */
     fun clear(c: Context) {
-        sp(c).edit().remove(KEY).apply()
+        sp(c).edit().remove(keyFor(c)).apply()
+    }
+
+    /**
+     * 一次性数据迁移:把旧版共用的 `memories_json` 迁给当前账号。
+     *
+     * 旧版本只有一个全局 key,升级后如果直接按用户名读,老用户会以为"光团全丢了"。
+     * 所以登录状态下如果新 key 不存在、而旧 key 存在,就把旧数据搬过来。
+     *
+     * 只在**从未迁移过**且**已登录**时执行一次;迁移完删掉旧 key,
+     * 避免下一个账号登录时又被搬一次(那就又串号了)。
+     */
+    fun migrateLegacyIfNeeded(c: Context) {
+        val user = AuthStore.currentUser(c)
+        if (user.isNullOrEmpty()) return
+        val p = sp(c)
+        val legacyKey = "memories_json"
+        val legacy = p.getString(legacyKey, null) ?: return
+        val target = keyFor(c)
+        if (target == legacyKey) return
+        // 新 key 已经有数据:不动,只清理旧 key
+        if (p.getString(target, null) == null) {
+            p.edit().putString(target, legacy).apply()
+            android.util.Log.i("liuguang", "migrated legacy memories -> $target")
+        }
+        p.edit().remove(legacyKey).apply()
     }
 
     private fun JSONObject.optStringOrNull(key: String): String? {
