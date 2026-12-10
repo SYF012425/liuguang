@@ -2213,7 +2213,18 @@ private class LightCluster(position: Vector3, var memory: Memory) {
     // 名字的缓慢浮动:和光团呼吸错开相位,避免整体一起"跳"
     private var labelTransform: TransformComponent? = null
     private var lastBob = Float.NaN
-    private val labelBaseY = 0.30f
+    /**
+     * 名字的高度基准。
+     *
+     * 光球半径 0.1,名字面板中心要落在"球面刚好托住文字底边、留一小段空气"的位置:
+     *   0.1(球面) + 0.032(面板半高) + 0.043(空气) ≈ 0.175
+     *
+     * 调参历史(两个极端都试过):
+     *   0.30 → 用户说「隔了好远好远」,悬在球面上方 2 个球半径,完全不成组
+     *   0.155 → 贴太紧,文字底边几乎压在球的轮廓线上,像快碰上了
+     *   0.175 → 现在这个值:能看出是"光团的注脚",又不至于分离
+     */
+    private val labelBaseY = 0.175f
 
     fun animate() {
         // 三角函数按 ~20Hz 重算就够(呼吸周期 3.5 秒,肉眼看不出 60Hz 和 20Hz 的差别)
@@ -2243,7 +2254,8 @@ private class LightCluster(position: Vector3, var memory: Memory) {
         if (recompute) {
             val tr = labelTransform ?: return
             val t2 = (System.nanoTime() - startNanos) / 1_000_000_000.0
-            val bob = labelBaseY + 0.012f * sin(t2.toFloat() * 1.25f + 0.9f)
+            // 幅度收到 0.6cm:名字现在贴着光团,1.2cm 会显得在"上下跳"而不是"飘"
+            val bob = labelBaseY + 0.006f * sin(t2.toFloat() * 1.25f + 0.9f)
             if (lastBob.isNaN() || kotlin.math.abs(bob - lastBob) > 0.0008f) {
                 lastBob = bob
                 tr.setPosition(Vector3(0f, bob, 0f))
