@@ -1072,6 +1072,16 @@ fun IntroHud() {
 // ---------------------------------------------------------------------------
 // 设置窗口
 // ---------------------------------------------------------------------------
+/**
+ * 设置页 / 我的页这类**窗口内容**用的文字色。
+ *
+ * 和 HomeStage.kt 里的 formInk 是同一个道理:窗口底板是乳白磨砂(明度约 92%),
+ * 必须用深色文字。这里重复定义一份是因为两个文件互不依赖,
+ * 数值保持一致(#1F2A33)即可。
+ */
+private val settingsInk = Color(0xFF1F2A33)
+private val settingsInkDim = Color(0x991F2A33)
+
 @Composable
 fun SettingsWindowContent() {
     val ctx = LocalContext.current
@@ -1086,13 +1096,17 @@ fun SettingsWindowContent() {
         verticalArrangement = Arrangement.Top,
     ) {
         // ---- 标题栏 ----
+        //
+        // ⚠️ 设置窗口同样是乳白磨砂底(settings_window 的 backgroundMaterial),
+        //    所以标题和说明文字都必须用深色。原来全是白字,实测几乎看不见。
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(text = "设置", fontSize = 34.sp, color = Color.White)
+            Text(text = "设置", fontSize = 34.sp, color = settingsInk)
             Button(onClick = { nav.closeWindowContainer() }) {
+                // 按钮自带深色底,白字正确
                 Text(text = "✕", fontSize = 24.sp, color = Color.White)
             }
         }
@@ -1105,12 +1119,12 @@ fun SettingsWindowContent() {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(text = "启动时播放开场", fontSize = 20.sp, color = Color.White)
+                Text(text = "启动时播放开场", fontSize = 20.sp, color = settingsInk)
                 Spacer(modifier = Modifier.height(5.dp))
                 Text(
                     text = if (enabled) "每次打开都走一遍 LINK START" else "直接进入空间",
                     fontSize = 14.sp,
-                    color = Color.White.copy(alpha = 0.7f),
+                    color = settingsInkDim,
                 )
             }
             Switch(
