@@ -2106,26 +2106,36 @@ private class LightCluster(position: Vector3, var memory: Memory) {
     /**
      * 光团呼吸动画。
      *
-     * ⚡ 性能优化(只保留真正有效的两条):
-     * 1. **缓存组件引用** —— 原来每帧都做
-     *    `components[TransformComponent::class.java]` 哈希查找,
-     *    5 颗光团 × 60fps = 每秒 300 次;现在只在首次取一次。
+     * ⚡ 性能优化历史:
+     * 1. **缓存组件引用** —— 原来每帧做 `components[TransformComponent::class.java]`
+     *    哈希查找,5 颗光团 × 60fps = 每秒 300 次;现在只在首次取一次。
      * 2. **只在值真的变了才写** —— 避免无意义的 Transform/光源同步。
+     * 3. **(本次)三角函数降频** ——
+     *    原来每帧每颗光团都算一次 sin()(5 颗 × 60fps = 每秒 300 次),
+     *    现在降到 ~20Hz(呼吸周期 3.5 秒,20Hz 完全够平滑)。
+     *    Vector3 是不可变类型、没法复用实例,所以这轮没动对象分配。
      *
-     * ⚠️ 不要在这里限频(曾经试过 33ms)。实测 CPU 才 3ms、GPU 1.9ms,
-     *    性能完全够;限频反而拖慢整机帧率到 31fps,得不偿失。
+     * ⚠️ 不要在这里做整帧限频(试过 33ms)。实测那样会把整机 FPS 拖到 31,
+     *    因为它影响的是需求循环而不是单帧计算量。
      */
     private val rootTransform: TransformComponent? =
         root.components[TransformComponent::class.java]
     private var lastScale = -1f
-    // 点光源是否存在,只在构造时查一次(原来每帧都查,是性能热点)
     private val hasLight = root.components[PointLightComponent::class.java] != null
     private var lastLight = -1f
+    // 上次算三角函数的时间(毫秒),用于降到 20Hz
+    private var lastCalcMs = 0L
+    private var cachedS = 0f
 
     fun animate() {
-        val t = (System.nanoTime() - startNanos) / 1_000_000_000.0
-        val ft = t.toFloat()
-        val s = (sin(ft * 1.8f) + 1f) / 2f
+        // 三角函数按 ~20Hz 重算就够(呼吸周期 3.5 秒,肉眼看不出 60Hz 和 20Hz 的差别)
+        val nowMs = System.currentTimeMillis()
+        if (nowMs - lastCalcMs >= 50) {
+            lastCalcMs = nowMs
+            val t = (System.nanoTime() - startNanos) / 1_000_000_000.0
+            cachedS = (sin(t.toFloat() * 1.8f) + 1f) / 2f
+        }
+        val s = cachedS
         val sc = 1f + 0.05f * s
         // 变化小于 0.002 就不写,省掉无意义的组件同步
         if (kotlin.math.abs(sc - lastScale) > 0.002f) {
