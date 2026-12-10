@@ -46,6 +46,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import com.pico.spatial.core.ecs.CollisionComponent
 import com.pico.spatial.core.ecs.Entity
 import com.pico.spatial.core.ecs.InteractableComponent
@@ -1066,17 +1068,15 @@ fun HomeStage() {
                 }
             },
         attachments = {
-            // 每个光团一个标签,优先显示命名(name),否则标题(title)
+            // 每个光团一个名字牌,优先显示命名(name),否则标题(title)
             MemoryListState.memories.forEachIndexed { i, m ->
                 AttachmentPanel("label_$i") {
-                    Text(
+                    MemoryLabel(
                         text = when {
                             m.name.isNotEmpty() -> m.name
                             m.title.isNotEmpty() -> m.title
                             else -> m.quote
                         },
-                        fontSize = 20.sp,
-                        color = Color.White.copy(alpha = 0.9f),
                     )
                 }
             }
@@ -2064,6 +2064,98 @@ private fun cycleVideo() {
     CreateState.video.value = cycleChoice(CreateState.video.value, videoChoices)
 }
 
+// ---------------------------------------------------------------------------
+// 光团名字牌
+// ---------------------------------------------------------------------------
+
+/**
+ * 光团名字牌的文字色:冷调近白。
+ *
+ * 不用纯白(0xFFFFFFFF):纯白在明亮环境里会和真实墙面一起"发飘",
+ * 冷调近白略压一点明度,反而更"贴"在暗玻璃上。
+ */
+private val labelInk = Color(0xFFF2F6FA)
+
+/** 名字牌玻璃底色(上亮下暗),模拟从上方被光照到的玻璃片 */
+private val labelGlassTop = Color(0xD93C4B5C)
+private val labelGlassBottom = Color(0xD9242E3B)
+
+/** 玻璃边缘的一圈高光,没有它就像一块不透明的黑色贴纸 */
+private val labelEdge = Color(0x3DFFFFFF)
+
+/** 名字牌前面的小暖光点,呼应"留光"本身 */
+private val labelSpark = Color(0xFFFFF3DC)
+
+/**
+ * 飘在光团正上方的名字牌。
+ *
+ * ⚠️ 为什么不用磨砂玻璃(backgroundMaterial)做底:
+ *   真实环境背景不可控 —— 白墙、阳光、深夜各不相同。
+ *   磨砂玻璃在墙上会变成亮白,深色文字在暗房间里又看不见。
+ *   名字牌需要**在任何背景下都可读**,所以用半透明深色玻璃 + 浅色文字:
+ *   亮墙前它是一块有边缘的深色玻璃,暗处里白字依然清楚。
+ *
+ * ⚠️ 为什么不用纯白裸字(上一版):
+ *   20sp 纯白文字直接飘在中性色墙上,明度差几乎为零,
+ *   看起来又小又平,用户反馈"文字不好看"就是这个原因。
+ */
+@Composable
+private fun MemoryLabel(text: String) {
+    if (text.isBlank()) return
+    val shape = RoundedCornerShape(percent = 50)
+    Box(
+        modifier = Modifier
+            .widthIn(max = 280.dp)
+            // 全圆角胶囊:名字牌的轮廓是"光团的糖衣",不做直角
+            .clip(shape)
+            .background(Brush.verticalGradient(listOf(labelGlassTop, labelGlassBottom)))
+            // 顶部一道更亮的内高光:玻璃的"受光面",没有它整块是平的
+            .background(
+                Brush.verticalGradient(
+                    0f to Color(0x5CFFFFFF),
+                    0.42f to Color(0x0FFFFFFF),
+                    1f to Color(0x00FFFFFF),
+                )
+            )
+            .border(width = 1.dp, color = labelEdge, shape = shape)
+            .padding(start = 18.dp, end = 24.dp, top = 10.dp, bottom = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            // 暖光点:外圈柔和光晕 + 内圈实心,像光团里漏出的一粒光
+            Box(modifier = Modifier.size(15.dp), contentAlignment = Alignment.Center) {
+                Box(
+                    modifier = Modifier
+                        .size(15.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(
+                            Brush.radialGradient(
+                                listOf(Color(0x70FFF3DC), Color(0x00FFF3DC))
+                            )
+                        )
+                )
+                Box(
+                    modifier = Modifier
+                        .size(5.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(labelSpark)
+                )
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            Text(
+                text = text,
+                fontSize = 21.sp,
+                fontWeight = FontWeight(600),
+                // 少量字距让中文不"挤成一坨",这是高级感最便宜的一招
+                letterSpacing = 1.1.sp,
+                color = labelInk,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
 private class LightCluster(position: Vector3, var memory: Memory) {
     private val startNanos = System.nanoTime()
     private val orbMat = UnlitMaterial.create().apply {
@@ -2505,7 +2597,8 @@ internal class LightClusterScene {
         // 幂等:已有父节点且就是该光团,不重复挂
         val existingParent = label.getParent()
         if (existingParent == cluster.root) return
-        label.components[TransformComponent::class.java]?.setPosition(Vector3(0f, 0.12f, 0f))
+        // 名字牌浮在光团正上方:光球半径 0.1,再留一点空气感
+        label.components[TransformComponent::class.java]?.setPosition(Vector3(0f, 0.19f, 0f))
         // 标签始终面向观察者(billboard)
         label.components.set(LookAtComponent().apply { setViewerAsTarget() })
         cluster.root.addChild(label)
