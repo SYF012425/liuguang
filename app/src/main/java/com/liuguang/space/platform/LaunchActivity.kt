@@ -104,6 +104,14 @@ class LaunchActivity : SpatialLaunchActivity() {
                         android.util.Log.w("liuguang", "DEBUG_OPEN_VIDEO: no memory has video")
                     }
                 }
+                "com.liuguang.DEBUG_MAKE_VIDEO_ORB" -> {
+                    // 调试专用:造一个自带视频的光团并立刻打开它。
+                    // 用于在干净的模拟器环境里验证视频面板和右上角关闭按钮,
+                    // 不必手工走一遍"新建 → 选视频 → 命名"。
+                    // 用法:adb shell am broadcast -a com.liuguang.DEBUG_MAKE_VIDEO_ORB
+                    android.util.Log.i("liuguang", "DEBUG_MAKE_VIDEO_ORB received")
+                    com.liuguang.space.content.DockControl.debugMakeVideoOrb?.invoke()
+                }
             }
         }
     }
@@ -160,6 +168,11 @@ class LaunchActivity : SpatialLaunchActivity() {
         registerReceiver(
             debugReceiver,
             IntentFilter("com.liuguang.DEBUG_OPEN_VIDEO"),
+            Context.RECEIVER_EXPORTED,
+        )
+        registerReceiver(
+            debugReceiver,
+            IntentFilter("com.liuguang.DEBUG_MAKE_VIDEO_ORB"),
             Context.RECEIVER_EXPORTED,
         )
     }

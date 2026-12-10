@@ -417,6 +417,12 @@ internal object DockControl {
      * 没有这条通道就没法看到视频面板出现。
      */
     var debugOpenMemory: ((String) -> Unit)? = null
+    /**
+     * 调试专用:造一个自带视频的光团并立刻打开。
+     * 干净的模拟器环境里没法"点进新建窗口选视频",这条直接绕过,
+     * 用于验证 3D 视频面板 + 右上角关闭按钮。
+     */
+    var debugMakeVideoOrb: (() -> Unit)? = null
 }
 
 // 注:工具条已改为 WindowContainer("dock_window") 实现,
@@ -670,6 +676,25 @@ fun HomeStage() {
     DockControl.debugOpenMemory = { id ->
         scene.toggleContentById(id)
         android.util.Log.i("liuguang", "debugOpenMemory: $id")
+    }
+    DockControl.debugMakeVideoOrb = {
+        scene.createMemory(
+            titleText = "带视频的光团",
+            contentText = "用来验证视频面板和右上角关闭按钮",
+            nameText = "海边",
+            image = null,
+            audio = null,
+            model = null,
+            // assets 里自带的示例视频
+            video = "videos/2.mp4",
+            isPublic = false,
+        )
+        // 建完立刻打开最后一个光团
+        val last = MemoryListState.memories.lastOrNull()
+        if (last != null) {
+            scene.toggleContentById(last.id)
+            android.util.Log.i("liuguang", "debugMakeVideoOrb: created+opened ${last.id}")
+        }
     }
 
     ProfileControl.edit = { id ->
@@ -3310,7 +3335,7 @@ internal class LightClusterScene {
         val disc = Entity().apply {
             components.set(
                 ModelComponent(
-                    MeshResource.createSphere(0.030f),
+                    MeshResource.createSphere(0.023f),
                     darkMat,
                 )
             )
@@ -3319,10 +3344,11 @@ internal class LightClusterScene {
             components[TransformComponent::class.java]?.setScaleVector(Vector3(1f, 1f, 0.12f))
         }
         // ✕ 的两笔:细长立方体,各自绕 z 轴旋转 ±45°
+        // 笔画长度 = 圆钮直径 × 0.93,让 ✕ 四周留一点内边距,不顶到圆边
         val barA = Entity().apply {
             components.set(
                 ModelComponent(
-                    MeshResource.createBox(Vector3(0.028f, 0.0055f, 0.008f)),
+                    MeshResource.createBox(Vector3(0.0215f, 0.0042f, 0.008f)),
                     whiteMat,
                 )
             )
@@ -3334,7 +3360,7 @@ internal class LightClusterScene {
         val barB = Entity().apply {
             components.set(
                 ModelComponent(
-                    MeshResource.createBox(Vector3(0.028f, 0.0055f, 0.008f)),
+                    MeshResource.createBox(Vector3(0.0215f, 0.0042f, 0.008f)),
                     whiteMat,
                 )
             )
@@ -3349,19 +3375,25 @@ internal class LightClusterScene {
             components.set(InteractableComponent())
             components.set(
                 CollisionComponent(
-                    // 比视觉圆钮略大:小目标难命中,给一点容错
-                    collisionShape = listOf(ShapeResource.createSphere(0.048f)),
+                    // 碰撞球始终比视觉圆钮大一圈:小目标本来就难命中,
+                    // 留容错是让"看得小"和"点得到"同时成立的必要手段。
+                    collisionShape = listOf(ShapeResource.createSphere(0.040f)),
                     physicsMaterial = PhysicsMaterialResource(),
                 )
             )
             components[TransformComponent::class.java]?.setPosition(
-                // 用户反馈两轮:
-                //   1. "太大" → 圆钮半径 0.042 → 0.030,✕ 笔画同步收
-                //   2. "还可以向右上移动" → x 0.30 → 0.375,y 0.13 → 0.175
-                // 视频 0.9 × 0.5,半宽 0.45 / 半高 0.25。
-                // 0.375 + 0.030 = 0.405,离右边缘 0.045,刚好贴角不越界;
-                // 0.175 + 0.030 = 0.205,离上边缘 0.045,同样贴角。
-                Vector3(0.375f, 0.175f, 0.03f)
+                // 用户反馈三轮:
+                //   1. "太大"        → 圆钮半径 0.042 → 0.030
+                //   2. "向右上移动"  → (0.30, 0.13) → (0.375, 0.175)
+                //   3. "还可以向右上移动和变小一点"
+                //      → 半径 0.030 → 0.023,位置 → (0.400, 0.210)
+                //
+                // 余量核算(视频 0.9 × 0.5,半宽 0.45 / 半高 0.25):
+                //   右边距 = 0.45 - (0.400 + 0.023) = 0.027
+                //   上边距 = 0.25 - (0.210 + 0.023) = 0.017
+                // 上边距比右边距小,因为视频面板四角是 0.02m 圆角,
+                // 视觉上"贴着圆角"比"严格等距"更像一个真正的角按钮。
+                Vector3(0.400f, 0.210f, 0.03f)
             )
             addChild(disc)
             addChild(barA)
