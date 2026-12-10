@@ -411,6 +411,12 @@ internal object DockControl {
      * 用于在模拟器上自动化验证"位置持久化"是否生效。
      */
     var debugCreateFromBroadcast: ((String) -> Unit)? = null
+    /**
+     * 调试专用:按 id 直接打开某个光团(相当于模拟一次"点光团")。
+     * 用于在模拟器上验证视频右上角关闭按钮 —— 模拟器的射线点不到 3D 实体,
+     * 没有这条通道就没法看到视频面板出现。
+     */
+    var debugOpenMemory: ((String) -> Unit)? = null
 }
 
 // 注:工具条已改为 WindowContainer("dock_window") 实现,
@@ -587,6 +593,13 @@ fun HomeStage() {
     // ---- 「我的」页里的光团管理动作 ----
     // 这三个都不依赖"长按选中",直接带 id 调,因为用户是从列表里点的。
     ProfileControl.togglePublic = { id -> scene.toggleMemoryPublic(id) }
+
+    // 调试:按 id 直接打开光团(等价于模拟一次短按)。
+    // 仅用于模拟器上验证 3D 视频面板 —— 模拟器射线点不到实体。
+    DockControl.debugOpenMemory = { id ->
+        scene.toggleContentById(id)
+        android.util.Log.i("liuguang", "debugOpenMemory: $id")
+    }
 
     ProfileControl.edit = { id ->
         // 复用菜单的编辑流程:设好 targetId 再触发 editRequested,
@@ -952,6 +965,15 @@ fun HomeStage() {
                                     scene.isSceneModel(target) -> {
                                         scene.closeSceneModel()
                                     }
+                                    // ⚠️ 关闭按钮必须排在 isVideoPanel 之前判断。
+                                    //    因为它是视频面板的**子实体**,两者都命中时
+                                    //    要让"更具体的按钮"优先,否则点关闭会被当成"点视频=暂停"。
+                                    scene.isVideoCloseButton(target) -> {
+                                        if (!moved) {
+                                            val mid = scene.videoCloseOwnerId(target)
+                                            if (mid != null) scene.closeVideoById(mid)
+                                        }
+                                    }
                                     scene.isVideoPanel(target) -> {
                                         // 点视频面板 → 播放/暂停切换
                                         if (!moved) {
@@ -1087,6 +1109,9 @@ fun HomeStage() {
             AttachmentPanel("video_control") {
                 VideoControlPanel()
             }
+            // 注:视频右上角的关闭按钮不再用贴片实现 ——
+            // 贴片在这个位置怎么挂都渲染不出来(踩了 3 轮,详见 attachVideoCloseButton 的注释),
+            // 现在完全用 3D 几何体拼(深色扁球 + 两根白条),不依赖贴片。
             // 开场 HUD(WRAP_CONTENT 让面板按内容真实尺寸展开;显式 CENTER 对齐,否则默认锚在角落)
             AttachmentPanel(
                 "intro_hud",
@@ -1099,6 +1124,12 @@ fun HomeStage() {
             // 声明在 Main.kt 里。
         },
     ) { content, attachments ->
+        // ⚠️ 顺序很重要:attachmentsProvider 必须在 scene.bind() **之前**赋值。
+        //    bind() 里会立刻挂载所有光团的素材(照片/视频/音频),
+        //    而视频右上角的关闭按钮需要 provider 去取 "vclose_N" 贴片。
+        //    原来 provider 在 bind() 之后才赋值,导致 bind 期间 provider 是 null,
+        //    关闭按钮的贴片取不到 —— 实测按钮完全不显示。
+        scene.attachmentsProvider = { id -> attachments.entity(id) }
         scene.bind { e -> content.addEntity(e); Unit }
         // 每个光团的标签,挂在光团上(新建光团会在下一帧由 HomeStage 里的 LaunchedEffect 补挂)
         MemoryListState.memories.forEachIndexed { i, _ ->
@@ -1106,8 +1137,6 @@ fun HomeStage() {
                 scene.attachLabel(i, panel)
             }
         }
-        // 保存 attachments 引用,供 HomeStage 响应式补挂新标签
-        scene.attachmentsProvider = { id -> attachments.entity(id) }
         // 视频控制面板
         attachments.entity("video_control")?.let { panel ->
             scene.videoControlPanel = panel
@@ -1137,6 +1166,51 @@ fun HomeStage() {
  *   避免拖动过程中频繁 seek 造成的卡顿和进度回跳。
  * - 时长未就绪时(durMs<=0)不显示进度条,避免出现 0..0 的无效控件。
  */
+/**
+ * 视频右上角关闭按钮的**视觉**部分:深色圆钮 + 白色 ✕。
+ *
+ * ⚠️ 只负责显示。点击由挂在它同一位置的不可见 3D 碰撞球承接
+ *    (见 LightClusterScene.attachVideoCloseButton)。
+ *
+ * 为什么圆底和 ✕ 要在同一个贴片里一起画:
+ *   第一版是"3D 深色球 + 贴片白 ✕",实测 ✕ 被球挡住不显示,
+ *   只剩一颗深色圆球 —— 用户根本不知道那是个关闭按钮。
+ *   现在圆底和叉都由 Compose 画,层次固定,不会再互相遮挡。
+ *
+ * 视觉参数:
+ * - 深色圆底 `#CC0F1419`:视频画面可能很亮(比如天空),白 ✕ 需要深底才读得清
+ * - 半透明 80%:不完全遮死画面,still 看得出底下在播什么
+ * - 白色 ✕ 26sp + 中等字重:细了看不清,粗了显得笨
+ * - 描边 1dp 白 22%:亮画面里靠这圈把圆钮的边界勾出来
+ */
+@Composable
+private fun VideoCloseGlyph() {
+    Box(
+        modifier = Modifier.size(56.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(56.dp)
+                .clip(RoundedCornerShape(28.dp))
+                .background(Color(0xCC0F1419))
+                .border(
+                    width = 1.dp,
+                    color = Color(0x38FFFFFF),
+                    shape = RoundedCornerShape(28.dp),
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "✕",
+                fontSize = 26.sp,
+                fontWeight = FontWeight(600),
+                color = Color.White,
+            )
+        }
+    }
+}
+
 @Composable
 fun VideoControlPanel() {
     val playing = VideoState.playing.value
@@ -2405,6 +2479,8 @@ internal class LightClusterScene {
     // 标签面板提供者(由 HomeStage 挂载 lambda 注入,用于新建光团补挂标签)
     var attachmentsProvider: ((String) -> Entity?)? = null
     var videoControlPanel: Entity? = null
+    // 每个视频面板右上角的关闭按钮实体(按光团 id 索引)
+    private val videoCloseButtons = mutableMapOf<String, Entity>()
 
 
     // 窗口被用户关掉时的回调(由 HomeStage 注入):让场景内容跟随窗口一起关闭,
@@ -2650,6 +2726,40 @@ internal class LightClusterScene {
     // 关闭 3D 模型
     fun closeSceneModel() {
         modelRoot?.enabled = false
+    }
+
+    // ---- 视频右上角关闭按钮 ----
+
+    /** 命中的实体是否是某个视频的关闭按钮 */
+    fun isVideoCloseButton(target: Entity): Boolean =
+        videoCloseButtons.values.any { it == target }
+
+    /** 关闭按钮属于哪个光团 */
+    fun videoCloseOwnerId(target: Entity): String? =
+        videoCloseButtons.entries.firstOrNull { it.value == target }?.key
+
+    /**
+     * 关闭某个光团的视频。
+     *
+     * 语义要和"点光团关掉内容"一致:
+     * 只关掉视频这一项,不连带把照片/音频/文字窗口一起关掉 ——
+     * 用户点的是视频角上的 ✕,期待的就是"这个视频收起来"。
+     *
+     * 实现上复用 closeVideoOnly(),和 toggleContent 里关视频的分支走同一条路,
+     * 保证播放器停止、面板隐藏、按钮一起隐藏,不会留下"看不见还在响"的音频。
+     */
+    fun closeVideoById(memoryId: String) {
+        android.util.Log.i("liuguang", "close video by close button: $memoryId")
+        val panel = videoPanels[memoryId]
+        videoPlayers[memoryId]?.pause()
+        VideoState.playing.value = false
+        panel?.enabled = false
+        videoCloseButtons[memoryId]?.enabled = false
+        // 控制条与视频是两件东西,关视频就要一起收,否则会剩一条悬空的进度条
+        if (VideoState.activeId.value == memoryId) {
+            VideoState.activeId.value = null
+            videoControlPanel?.enabled = false
+        }
     }
 
     // 演示光团的标签挂载
@@ -3027,10 +3137,113 @@ internal class LightClusterScene {
             add(entity)
             videoPanels[cluster.memory.id] = entity
             videoPlayers[cluster.memory.id] = player
+            // 视频右上角的关闭按钮(3D 实体,和光团用同一套点击机制)
+            attachVideoCloseButton(cluster.memory.id, entity)
         } catch (e: Exception) {
             android.util.Log.e(TAG, "attachVideo FAILED: ${e.message}")
             e.printStackTrace()
         }
+    }
+
+    /**
+     * 在视频面板**右上角**挂一个关闭按钮。
+     *
+     * 结构 = 一个**不可见的碰撞球**(负责点击) + 两块**交叉的 3D 细条**(画出 ✕) + 一块深色圆盘(圆钮底)。
+     *
+     * ══════════════════════════════════════════════════════════════
+     * ⚠️ 这条坑踩了四轮,记录下来免得再试:
+     *
+     * 1. **3D 深色球 + Compose 贴片画 ✕** → 只剩球,✕ 不显示。
+     *    UnlitMaterial 的球和贴片的前后遮挡在深度缓冲里不可控。
+     *
+     * 2. **不可见碰撞球 + 贴片挂在它下面** → 按钮整个消失。
+     *    碰撞球没有 ModelComponent(故意不渲染),挂在它下面的贴片也不渲染。
+     *
+     * 3. **贴片挂在视频面板下面** → 日志确认 entityId 拿到了、addChild 也执行了,
+     *    但画面上什么都没有。AttachmentPanel 一旦成为子节点就失去自身的
+     *    位置/朝向布局,不再渲染。
+     *
+     * 4. **当前方案:全部用 3D 几何体拼**,不依赖任何贴片。
+     *    深色扁球(圆钮底) + 两根旋转 45° 的细长方体(✕ 的两笔)。
+     *    优点:零贴片依赖,和光团/视频面板完全同一套渲染管线,已验证可靠。
+     * ══════════════════════════════════════════════════════════════
+     *
+     * 位置:视频面板 0.9 × 0.5 米,右上角留边距 0.06:
+     *   x = +0.34  y = +0.14  z = 0.03(浮在视频表面外,避免深度打架)
+     *
+     * 作为视频面板的**子实体**,自动跟随视频朝向和位移。
+     */
+    private fun attachVideoCloseButton(memoryId: String, videoPanel: Entity) {
+        val darkMat = UnlitMaterial.create().apply {
+            setBaseColor(Color4(0.04f, 0.05f, 0.07f, 1f))
+            setBlendingMode(BlendingMode.TRANSPARENT)
+            setOpacity(0.80f)
+        }
+        val whiteMat = UnlitMaterial.create().apply {
+            setBaseColor(Color4.WHITE)
+            setBlendingMode(BlendingMode.TRANSPARENT)
+            setOpacity(0.95f)
+        }
+        // 圆钮底:扁球体(像一枚纽扣),比正球更像按钮
+        val disc = Entity().apply {
+            components.set(
+                ModelComponent(
+                    MeshResource.createSphere(0.042f),
+                    darkMat,
+                )
+            )
+            // 压扁成圆盘:z 轴缩到 0.12(视频面板正面朝 +z),
+            // 在正面看起来就是一个平贴的圆 —— 侧看也不会变成一个长条
+            components[TransformComponent::class.java]?.setScaleVector(Vector3(1f, 1f, 0.12f))
+        }
+        // ✕ 的两笔:细长立方体,各自绕 z 轴旋转 ±45°
+        val barA = Entity().apply {
+            components.set(
+                ModelComponent(
+                    MeshResource.createBox(Vector3(0.040f, 0.008f, 0.008f)),
+                    whiteMat,
+                )
+            )
+            components[TransformComponent::class.java]?.let {
+                it.setPosition(Vector3(0f, 0f, 0.006f))
+                it.setEulerAngles(EulerAngles(0f, 0f, 45f))
+            }
+        }
+        val barB = Entity().apply {
+            components.set(
+                ModelComponent(
+                    MeshResource.createBox(Vector3(0.040f, 0.008f, 0.008f)),
+                    whiteMat,
+                )
+            )
+            components[TransformComponent::class.java]?.let {
+                it.setPosition(Vector3(0f, 0f, 0.006f))
+                it.setEulerAngles(EulerAngles(0f, 0f, -45f))
+            }
+        }
+        // 按钮根:负责位置 + 命中
+        val btn = Entity().apply {
+            setName("video_close_$memoryId")
+            components.set(InteractableComponent())
+            components.set(
+                CollisionComponent(
+                    // 比视觉圆钮略大:小目标难命中,给一点容错
+                    collisionShape = listOf(ShapeResource.createSphere(0.062f)),
+                    physicsMaterial = PhysicsMaterialResource(),
+                )
+            )
+            components[TransformComponent::class.java]?.setPosition(
+                // x 从 0.34 收到 0.30:0.34 时圆钮一半探出视频右边缘,
+                // 视觉上像"掉在外面"。视频宽 0.9,半宽 0.45,
+                // 圆钮半径 0.042,留 0.10 边距 → 0.30 刚好在画面内。
+                Vector3(0.30f, 0.13f, 0.03f)
+            )
+            addChild(disc)
+            addChild(barA)
+            addChild(barB)
+        }
+        videoPanel.addChild(btn)
+        videoCloseButtons[memoryId] = btn
     }
 
     // 无文字光团:点它切换内容呈现(照片+音频+3D 一起),不弹窗
@@ -3072,6 +3285,8 @@ internal class LightClusterScene {
             // 视频显示 + 播放(prepared 才 play)
             if (cluster.memory.video != null) {
                 videoPanels[id]?.enabled = true
+                // 右上角关闭按钮跟随视频一起出现
+                videoCloseButtons[id]?.enabled = true
                 val p = videoPlayers[id]
                 // 设置视频控制状态
                 VideoState.activeId.value = id
@@ -3099,6 +3314,7 @@ internal class LightClusterScene {
             // 视频隐藏 + 停止
             if (cluster.memory.video != null) {
                 videoPanels[id]?.enabled = false
+                videoCloseButtons[id]?.enabled = false
                 videoPlayers[id]?.pause()
                 VideoState.activeId.value = null
                 VideoState.playing.value = false

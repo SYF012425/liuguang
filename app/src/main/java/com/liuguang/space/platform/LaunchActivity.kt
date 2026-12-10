@@ -91,6 +91,19 @@ class LaunchActivity : SpatialLaunchActivity() {
                         com.liuguang.space.content.MenuState.renameRequested.value = true
                     }
                 }
+                "com.liuguang.DEBUG_OPEN_VIDEO" -> {
+                    // 调试专用:直接打开第一个带视频的光团,用于验证
+                    // "视频右上角关闭按钮"是否正常出现、位置是否正确。
+                    // 用法:adb shell am broadcast -a com.liuguang.DEBUG_OPEN_VIDEO
+                    android.util.Log.i("liuguang", "DEBUG_OPEN_VIDEO received")
+                    val withVideo = com.liuguang.space.content.MemoryListState.memories
+                        .firstOrNull { it.video != null }
+                    if (withVideo != null) {
+                        com.liuguang.space.content.DockControl.debugOpenMemory?.invoke(withVideo.id)
+                    } else {
+                        android.util.Log.w("liuguang", "DEBUG_OPEN_VIDEO: no memory has video")
+                    }
+                }
             }
         }
     }
@@ -142,6 +155,11 @@ class LaunchActivity : SpatialLaunchActivity() {
         registerReceiver(
             debugReceiver,
             IntentFilter("com.liuguang.DEBUG_RENAME_FIRST"),
+            Context.RECEIVER_EXPORTED,
+        )
+        registerReceiver(
+            debugReceiver,
+            IntentFilter("com.liuguang.DEBUG_OPEN_VIDEO"),
             Context.RECEIVER_EXPORTED,
         )
     }
