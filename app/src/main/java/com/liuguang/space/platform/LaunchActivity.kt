@@ -123,6 +123,43 @@ class LaunchActivity : SpatialLaunchActivity() {
                     android.util.Log.i("liuguang", "DEBUG_TEST_CLOSE_BTN received")
                     com.liuguang.space.content.DockControl.debugTestCloseButton?.invoke()
                 }
+                "com.liuguang.DEBUG_TEST_CONFIRM_HIT" -> {
+                    // 调试专用:直接验证「登录」按钮的命中判定,不依赖射线。
+                    //
+                    // 为什么需要:模拟器的 `input tap` 驱动不了空间射线,
+                    // 所以"点登录按钮"这个动作在模拟器上永远测不出结果 ——
+                    // 无论几何判定对不对,都是同样的现象(没反应)。
+                    //
+                    // 这条广播用**按钮中心的真实世界坐标**去跑 isConfirmButtonPoint,
+                    // 直接看判定是否通过,这样才能确认「登录点不动」修没修好。
+                    //
+                    // 用法:adb shell am broadcast -a com.liuguang.DEBUG_TEST_CONFIRM_HIT
+                    android.util.Log.i("liuguang", "DEBUG_TEST_CONFIRM_HIT received")
+                    com.liuguang.space.content.IntroControl.debugTestConfirmHit?.invoke()
+                }
+                "com.liuguang.DEBUG_ANIM_OFF" -> {
+                    // 调试专用:关掉光团呼吸动画,用于隔离性能瓶颈。
+                    // 如果关掉后 FPS 明显回升,说明瓶颈在每帧的实体变换写入;
+                    // 如果没变化,说明瓶颈在别处(渲染、合成、系统层)。
+                    // 用法:adb shell am broadcast -a com.liuguang.DEBUG_ANIM_OFF
+                    android.util.Log.i("liuguang", "DEBUG_ANIM_OFF received")
+                    com.liuguang.space.content.PerfSwitches.animateEnabled = false
+                }
+                "com.liuguang.DEBUG_ANIM_ON" -> {
+                    android.util.Log.i("liuguang", "DEBUG_ANIM_ON received")
+                    com.liuguang.space.content.PerfSwitches.animateEnabled = true
+                }
+                "com.liuguang.DEBUG_TEST_PLAY_BTN" -> {
+                    // 调试专用:绕过射线,直接验证"控制条点击接收盒"这条路径。
+                    //
+                    // 模拟器的射线驱动不了 3D 实体,没法真的点控制条。
+                    // 这条广播拿接收盒自己当 target 去跑 isVideoControlPanel,
+                    // 再确认 toggleVideoPlay 真的翻转了播放状态。
+                    //
+                    // 用法:adb shell am broadcast -a com.liuguang.DEBUG_TEST_PLAY_BTN
+                    android.util.Log.i("liuguang", "DEBUG_TEST_PLAY_BTN received")
+                    com.liuguang.space.content.DockControl.debugTestPlayButton?.invoke()
+                }
             }
         }
     }
@@ -189,6 +226,26 @@ class LaunchActivity : SpatialLaunchActivity() {
         registerReceiver(
             debugReceiver,
             IntentFilter("com.liuguang.DEBUG_TEST_CLOSE_BTN"),
+            Context.RECEIVER_EXPORTED,
+        )
+        registerReceiver(
+            debugReceiver,
+            IntentFilter("com.liuguang.DEBUG_TEST_CONFIRM_HIT"),
+            Context.RECEIVER_EXPORTED,
+        )
+        registerReceiver(
+            debugReceiver,
+            IntentFilter("com.liuguang.DEBUG_ANIM_OFF"),
+            Context.RECEIVER_EXPORTED,
+        )
+        registerReceiver(
+            debugReceiver,
+            IntentFilter("com.liuguang.DEBUG_ANIM_ON"),
+            Context.RECEIVER_EXPORTED,
+        )
+        registerReceiver(
+            debugReceiver,
+            IntentFilter("com.liuguang.DEBUG_TEST_PLAY_BTN"),
             Context.RECEIVER_EXPORTED,
         )
     }

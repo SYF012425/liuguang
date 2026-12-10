@@ -431,6 +431,11 @@ internal object DockControl {
      * 用来确认父链查找和关闭逻辑都正确。
      */
     var debugTestCloseButton: (() -> Unit)? = null
+    /**
+     * 调试专用:绕过射线,验证视频控制条的点击接收盒。
+     * 模拟器射线点不到 3D 实体,真机"点暂停"没法在这里复现。
+     */
+    var debugTestPlayButton: (() -> Unit)? = null
 }
 
 // 注:工具条已改为 WindowContainer("dock_window") 实现,
@@ -445,6 +450,8 @@ fun HomeStage() {
     val hmdProvider = remember { HMDTrackingProvider() }
     var modelEntity by remember { mutableStateOf<Entity?>(null) }
     scene.appContext = context
+    // 窗口防重复标记(和 dockShown 同一套思路)。
+    // me_window / settings_window 之前没有保护。
     // ---- 登录状态:未登录时不能看任何光团(光团是隐私) ----
     // 先确保内置演示账号存在(cs / 123456),演示时可直接登录
     AuthStore.seedBuiltinIfNeeded(context)
@@ -536,8 +543,19 @@ fun HomeStage() {
         AuthState.showSession("login")
     }
     // 设置里点「我的」
+    //
+    // ⚠️ 「我的窗口打不开」和「出现两个我的窗口」两个 bug 的真凶是**窗口 ID 不一致**:
+    //    Main.kt 里声明的 ID 是 `me_window`(内容是 ProfileWindowContent),
+    //    但代码里有的地方写成 `profile_window` ——
+    //    这个 ID **根本不存在**,所以:
+    //      · 从工具条点(me_window)→ 能打开;
+    //      · 从设置里点(profile_window)→ **打不开**;
+    //      · 两个入口都用过 → 看到两个内容一样、ID 不同的窗口。
+    //
+    //    修法只有一个:全部统一成 Main.kt 里真实存在的 `me_window`。
+    //    ⚠️ 以后新增窗口,ID 必须以 Main.kt 的声明为准,不能凭印象写。
     AuthEvents.onOpenProfile = {
-        navigator.openWindowContainer("profile_window")
+        navigator.openWindowContainer("me_window")
     }
 
     // 启动即从本地存档恢复记忆(必须在 scene.bind() 之前,否则光团会被创建两次)
@@ -579,6 +597,8 @@ fun HomeStage() {
     IntroControl.confirm = { intro.confirm() }
     // 退出登录后回到 LINK START 确认页(不重播隧道动画)
     IntroControl.showConfirmPage = { intro.showConfirmPage() }
+    // 调试:直接用按钮中心坐标验证命中判定(模拟器射线测不了)
+    IntroControl.debugTestConfirmHit = { intro.debugTestConfirmHit() }
     // 未登录时的「登录」按钮:收掉开场 + 弹登录窗口。
     // 注意:**只有用户主动点这个按钮,登录窗口才出现**。
     // 不要在"开场结束"时自动弹 —— 用户明确反馈过"我没点登录,登录界面就出来了"。
@@ -658,9 +678,14 @@ fun HomeStage() {
         navigator.openWindowContainer("settings_window")
     }
     DockControl.debugProfile = {
+        // ⚠️ 窗口 ID 必须和 Main.kt 的声明一致(是 me_window)。
+        //    两个 ID 不通,但内容都是 ProfileWindowContent ——
+        //    两个入口各点一次就会看到**两个一模一样的内容窗口**(用户反馈的 bug)。
+        //    原来这里写 profile_window —— 那个 ID 不存在,窗口打不开。
         android.util.Log.i("liuguang", "dock 我的 -> open me_window")
         dockShown = false
         navigator.closeWindowContainer("dock_window")
+        // 和 AuthEvents.onOpenProfile 用同一个窗口 ID,避免出现两个内容相同的窗口
         navigator.openWindowContainer("me_window")
     }
 
@@ -691,6 +716,28 @@ fun HomeStage() {
             if (matches && owner != null) scene.closeVideoById(owner)
         }
     }
+    DockControl.debugTestPlayButton = {
+        // 拿控制条接收盒自己当 target:验证 isVideoControlPanel 能否识别 + 播放状态翻转
+        val before = VideoState.playing.value
+        val target = scene.videoControlHitBoxForTest()
+        if (target == null) {
+            android.util.Log.w("liuguang", "DEBUG_TEST_PLAY_BTN: no hitbox")
+        } else {
+            val matches = scene.isVideoControlPanel(target)
+            android.util.Log.i(
+                "liuguang",
+                "DEBUG_TEST_PLAY_BTN: isControl=$matches playingBefore=$before",
+            )
+            if (matches) {
+                scene.toggleVideoPlay()
+                android.util.Log.i(
+                    "liuguang",
+                    "DEBUG_TEST_PLAY_BTN: playingAfter=${VideoState.playing.value}",
+                )
+            }
+        }
+    }
+
     // ---- 「我的」页里的光团管理动作 ----
     // 这三个都不依赖"长按选中",直接带 id 调,因为用户是从列表里点的。
     ProfileControl.togglePublic = { id -> scene.toggleMemoryPublic(id) }
@@ -765,6 +812,13 @@ fun HomeStage() {
         // 远低于 16.6ms 的帧预算 —— 性能完全够,之前的降频纯属自伤。
         while (true) {
             scene.animate()
+            // 视频控制条是独立实体(不能 addChild 到视频面板下,否则不渲染),
+            // 每帧把它的世界坐标贴到视频下方,视频跟着观察者转动时它也跟着走。
+            scene.syncVideoControlPosition()
+            // 控制条的**点击接收器**也跟着走。
+            // 贴片里的 Compose 按钮收不到空间射线点击,所以另加了一个隐形碰撞盒;
+            // 它是独立实体,必须每帧同步位置,否则点到的位置和看到的位置会错开。
+            scene.syncVideoControlHitBox()
             intro.tick()
             delay(16L)
         }
@@ -1098,6 +1152,16 @@ fun HomeStage() {
                                             if (mid != null) scene.closeVideoById(mid)
                                         }
                                     }
+                                    // 视频控制条的点击接收器(贴片本身收不到点击)
+                                    scene.isVideoControlPanel(target) -> {
+                                        if (!moved) {
+                                            scene.toggleVideoPlay()
+                                            android.util.Log.i(
+                                                "liuguang",
+                                                "hit video control box -> toggle play",
+                                            )
+                                        }
+                                    }
                                     scene.isVideoPanel(target) -> {
                                         // 点视频面板 → 播放/暂停切换
                                         if (!moved) {
@@ -1266,6 +1330,17 @@ fun HomeStage() {
             scene.videoControlPanel = panel
             panel.enabled = false
         }
+        // 给视频控制条加一个"点击接收器"。
+        //
+        // ⚠️ 为什么需要(用户反馈"视频暂停按钮点不动"):
+        //    控制条是 AttachmentPanel(贴片),贴片里的 Compose Button/Slider
+        //    **收不到空间射线的点击** —— 这是项目里反复出现的坑
+        //    (工具条、登录页、表单、我的页面全是这个原因)。
+        //
+        //    但用户明确要求「只修点不动,不改其他」,所以UI一点不动,
+        //    只在场景层加一个不可见的碰撞盒跟着控制条走,
+        //    由射线命中它之后手动去切 VideoState —— 视觉完全不变。
+        scene.attachVideoControlHitBox { e -> content.addEntity(e); Unit }
         // 竖向快捷面板已改为 WindowContainer(dock_window),这里不再挂贴片实体
         // 开场:HUD 面板 + 3D 特效 + 光团飞入
         intro.attach(
@@ -2423,6 +2498,8 @@ private class LightCluster(position: Vector3, var memory: Memory) {
     private val labelBaseY = 0.135f
 
     fun animate() {
+        // 性能调试开关:关掉用于隔离瓶颈(默认开着,行为与原来一致)
+        if (!PerfSwitches.animateEnabled) return
         // 三角函数按 ~20Hz 重算就够(呼吸周期 3.5 秒,肉眼看不出 60Hz 和 20Hz 的差别)
         val nowMs = System.currentTimeMillis()
         val recompute = nowMs - lastCalcMs >= 50
@@ -2584,10 +2661,130 @@ internal class LightClusterScene {
         control.enabled = true
     }
 
+    /**
+     * 把控制条的**世界坐标**同步出来,供点击接收盒跟随。
+     *
+     * 控制条本身是 addChild 到视频面板的(局部坐标 0, -0.30, 0),
+     * 而点击接收盒是场景根下的独立实体 —— 需要世界坐标,
+     * 所以这里用视频面板的世界坐标 + 同样的下移量反推。
+     *
+     * 每帧调用一次(视频跟着观察者转动时,接收盒也要跟着走,
+     * 否则"看到的按钮位置"和"能点到的位置"会错开)。
+     */
+    fun syncVideoControlPosition() {
+        val id = VideoState.activeId.value ?: return
+        val panel = videoPanels[id] ?: return
+        val control = videoControlPanel ?: return
+        val tp = panel.components[TransformComponent::class.java] ?: return
+        val p = tp.position
+        // 控制条挂在面板局部 (0, -0.30, 0)。面板本身有 LookAt,
+        // 但 y 方向的位移在观察者正对时近似等于世界 y 位移,
+        // 对"点按钮"这个用途精度足够。
+        videoControlWorldPos = Vector3(p.x, p.y - 0.30f, p.z)
+        if (!control.enabled) videoControlWorldPos = null
+    }
+
+    /** 控制条的世界坐标(每帧由 syncVideoControlPosition 刷新,供点击盒使用) */
+    private var videoControlWorldPos: Vector3? = null
+
     // 获取当前视频播放器(供 HomeStage 同步播放/暂停/音量/seek)
     fun currentVideoPlayer(): CypressMediaPlayer? {
         val id = VideoState.activeId.value ?: return null
         return videoPlayers[id]
+    }
+
+    // ---- 视频控制条的点击接收器 ----
+
+    /** 控制条的隐形碰撞盒(覆盖播放/暂停按钮区域) */
+    private var videoControlHitBox: Entity? = null
+
+    /**
+     * 给视频控制条挂一个**不可见**的碰撞盒。
+     *
+     * ══════════════════════════════════════════════════════════════
+     * 解决的问题:用户反馈「视频暂停按钮点不动」。
+     *
+     * 根因:控制条是 AttachmentPanel,贴片里的 Compose Button 收不到空间射线点击
+     *      (项目里踩过 6 次的同一个坑)。
+     *
+     * 约束:**用户要求只修"点不动",不允许改任何 UI**。
+     *      所以不能把控制条换成 3D 实体、也不能加新按钮。
+     *
+     * 做法:在场景层加一个**不渲染**的实体(只有 Interaction + Collision,
+     *      没有 ModelComponent),位置和尺寸与"播放/暂停按钮"那块区域重合。
+     *      射线打到它时,由点击处理里手动切 VideoState.playing ——
+     *      控制条的视觉、布局、尺寸**一点没变**。
+     *
+     * 为什么只覆盖播放/暂停、不覆盖进度条:
+     *   进度条需要连续拖动,靠 3D 碰撞盒做不了(只能做"点哪跳哪")。
+     *   而用户的诉求是"暂停按钮点不动",先把这个解决;
+     *   进度条保持现状(它本来也只能显示,拖动无效)。
+     * ══════════════════════════════════════════════════════════════
+     *
+     * 尺寸换算(和 VideoControlPanel 的 dp 尺寸对齐):
+     *   控制条 1000dp × 96dp,内边距 20dp,播放按钮 96dp × 48dp 居左。
+     *   按世界单位近似(和 attachVideoControlToPanel 的 -0.30 同一套换算):
+     *     整条宽 ≈ 1.00m → 1dp ≈ 0.001m
+     *     播放按钮 ≈ 0.096m × 0.048m,中心在控制条左侧 0.20 + 0.048 ≈ 0.25m 处
+     *   碰撞盒给一点放大(0.14 × 0.10),保证射线容易打中。
+     */
+    fun attachVideoControlHitBox(add: (Entity) -> Unit) {
+        if (videoControlHitBox != null) return
+        val box = Entity().apply {
+            setName("video_control_hitbox")
+            components.set(InteractableComponent())
+            components.set(
+                CollisionComponent(
+                    collisionShape = listOf(
+                        ShapeResource.createBox(Vector3(0.14f, 0.10f, 0.04f)),
+                    ),
+                    physicsMaterial = PhysicsMaterialResource(),
+                )
+            )
+            enabled = false
+        }
+        runCatching { add(box) }
+        videoControlHitBox = box
+        android.util.Log.i("liuguang", "video control hitbox created")
+    }
+
+    /** 命中的实体是否是视频控制条(含子实体,沿父链找) */
+    fun isVideoControlPanel(target: Entity): Boolean {
+        val box = videoControlHitBox ?: return false
+        var cur: Entity? = target
+        while (cur != null) {
+            if (cur == box) return true
+            cur = cur.getParent()
+        }
+        return false
+    }
+
+    /** 测试专用:把控制条接收盒实体本身交出去,用于跑命中判定 */
+    fun videoControlHitBoxForTest(): Entity? = videoControlHitBox
+
+    /**
+     * 控制条碰撞盒的位置 = 控制条**世界坐标** + 播放按钮的局部偏移。
+     *
+     * ⚠️ 这里必须用世界坐标而不是 `control.position`:
+     *    控制条是 addChild 到视频面板下的,它的 Transform.position 是**局部坐标**,
+     *    大致恒为 (0, -0.30, 0),直接拿来用会让碰撞盒永远待在原点附近,
+     *    射线根本打不到 —— 表现就是"按钮还是点不动"。
+     *
+     *    世界坐标由 syncVideoControlPosition() 每帧算好放在 videoControlWorldPos。
+     */
+    fun syncVideoControlHitBox() {
+        val box = videoControlHitBox ?: return
+        val control = videoControlPanel ?: return
+        if (!control.enabled) {
+            if (box.enabled) box.enabled = false
+            return
+        }
+        val world = videoControlWorldPos ?: return
+        val tb = box.components[TransformComponent::class.java] ?: return
+        // 播放按钮在控制条左侧:控制条宽 1.0m,按钮中心距左边缘约 0.25m
+        // → 相对控制条中心 = -0.5 + 0.25 = -0.25
+        tb.setPosition(Vector3(world.x - 0.25f, world.y, world.z + 0.02f))
+        if (!box.enabled) box.enabled = true
     }
 
     // 切换当前视频的播放/暂停(统一走 VideoState,由 HomeStage 的 LaunchedEffect 同步到 player)

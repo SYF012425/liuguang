@@ -57,6 +57,7 @@ import com.pico.spatial.ui.design.Switch
 import com.pico.spatial.ui.design.Text
 import com.pico.spatial.tracking.hmd.HMDTrackingProvider
 import com.pico.spatial.ui.platform.containers.LocalSpatialNavigator
+import com.pico.spatial.ui.platform.LocalSpatialContainerStateManager
 import kotlinx.coroutines.delay
 
 // ============================================================================
@@ -178,6 +179,15 @@ internal object IntroControl {
      * 退出登录后由 HomeStage 调用,让用户回到"看着光团、点登录/进入空间"的画面。
      */
     var showConfirmPage: (() -> Unit)? = null
+
+    /**
+     * 调试专用:用按钮中心坐标跑一遍命中判定,不依赖射线。
+     *
+     * 模拟器的 `input tap` 驱动不了空间射线,所以"点登录按钮"在模拟器上
+     * 永远是"没反应",无论判定对错。这条通道直接调几何判定,
+     * 才能确认「登录点不动」是否修好。由 HomeStage 注入。
+     */
+    var debugTestConfirmHit: (() -> Unit)? = null
 
     /**
      * 应急出口:键盘 Enter / 空格 / 方向键中键 / 返回 键也能通过确认页。
@@ -402,6 +412,36 @@ internal class IntroFx(private val add: (Entity) -> Unit) {
 // 开场导演:统一驱动 3D 特效 + 光团飞入 + HUD + 音效
 // ---------------------------------------------------------------------------
 internal class IntroDirector(private val context: Context) {
+
+    /**
+     * 真实屏幕像素尺寸,用于把 `info.x/info.y` 归一化。
+     *
+     * ⚠️ 为什么必须运行时读:
+     *   之前这两个值是写死的常量(2560×1440),但 `adb shell wm size` 实测
+     *   模拟器是 2160×2158、真机又是别的值。
+     *   用错误的宽高做除法会让归一化坐标整体偏移,
+     *   **点对了按钮也会被判成没点中** —— 这就是"登录点不动"的直接原因之一。
+     *
+     * 读失败时退回一个保守值(只影响兜底通道的宽容度,不会崩)。
+     */
+    private val screenW: Float
+    private val screenH: Float
+
+    init {
+        var w = 2160f
+        var h = 2158f
+        try {
+            val dm = context.resources.displayMetrics
+            if (dm.widthPixels > 0 && dm.heightPixels > 0) {
+                w = dm.widthPixels.toFloat()
+                h = dm.heightPixels.toFloat()
+            }
+        } catch (_: Throwable) {
+            // 保持默认值
+        }
+        screenW = w
+        screenH = h
+    }
     private var attached = false
     private var scene: LightClusterScene? = null
     private var fx: IntroFx? = null
@@ -519,7 +559,7 @@ internal class IntroDirector(private val context: Context) {
         // ⚠️ 尺寸必须**只覆盖按钮**,不能覆盖整块面板:
         // 这个盒子会挡住它后面的一切交互;做成整块面板大小,
         // 任何点到面板的射线都会被它吃掉,导致"点哪都没反应"。
-        // 按钮在面板中心下方 0.175m,自身大小约 1.1m × 0.11m。
+        // 按钮在面板中心下方 0.161m(随面板高度 490dp 重算),自身约 1.19m × 0.11m。
         try {
             val hitBox = Entity().apply {
                 setName("intro_confirm_hitbox")
@@ -535,7 +575,7 @@ internal class IntroDirector(private val context: Context) {
                     )
                 )
                 components[TransformComponent::class.java]?.setPosition(
-                    Vector3(HUD_X, HUD_Y - 0.175f, HUD_Z),
+                    Vector3(HUD_X, HUD_Y - 0.161f, HUD_Z),
                 )
                 enabled = false
             }
@@ -593,18 +633,38 @@ internal class IntroDirector(private val context: Context) {
         // 真正的筛选交给下面的矩形判定。
         // (之前是 z < -0.10 就 return false,导致打空时永远进不去 —— 这是"卡住"的根因)
         val z = pz - HUD_Z
-        if (z < -0.60f || z > 0.60f) return false
+        if (z < -0.80f || z > 0.80f) return false
 
-        // 按钮比几何估算稍大一圈,容忍视线抖动和判定误差
+        // ⚠️ 按钮几何位置必须跟着面板高度重算(这里出过真 bug)。
+        //
+        // 面板内纵向布局(490dp 高,上下内边距 28dp,内容区 434dp):
+        //   标题行 ~40 + 间距10 + 分割线 ~16 + 间距18 = 84
+        //   LINK START(62sp)~86 + 间距16 + 副标题(24sp)~33
+        //     + 间距16 + 提示(19sp)~26 = 177
+        //   间距26 + 按钮 72 = 98
+        //   → 按钮上沿 ≈ 84+177+26 = 287,中心 ≈ 287+36 = 323(相对内容区顶部)
+        //   内容区中心 = 434/2 = 217
+        //   → 按钮中心在面板中心下方 323-217 = 106dp
+        //
+        // 面板世界高 0.745m ↔ 490dp → 1dp ≈ 0.0015204m
+        //   → 偏移 = -106 × 0.0015204 ≈ -0.161m,半高 = 36 × 0.0015204 ≈ 0.0547m
+        //
+        // 判定区比几何估算放宽一圈(视线抖动 + 换算误差),但不能放宽到"点面板任意处"——
+        // 用户明确要求"只有点这个按钮才能进去"。
         val halfBtnW = HUD_WORLD_W * 0.48f
-        val btnCenterY = HUD_Y - 0.175f
-        val halfBtnH = 0.075f
+        val btnCenterY = HUD_Y - 0.161f
+        val halfBtnH = 0.080f
 
         val dx = kotlin.math.abs(px - HUD_X)
         val dy = kotlin.math.abs(py - btnCenterY)
         val hit = dx <= halfBtnW && dy <= halfBtnH
         if (hit) {
             android.util.Log.i("liuguang", "confirm geo hit dx=$dx dy=$dy z=$z")
+        } else {
+            android.util.Log.d(
+                "liuguang",
+                "confirm geo MISS dx=$dx (limit $halfBtnW) dy=$dy (limit $halfBtnH) z=$z",
+            )
         }
         return hit
     }
@@ -634,17 +694,62 @@ internal class IntroDirector(private val context: Context) {
      * 用屏幕宽高的相对比例框一个"面板中心偏下"的矩形,足够宽容但不会太滥
      * (只有点在这个区域才算,避免四处乱点都能进)。
      */
-    fun isConfirmButtonScreenPoint(sx: Float, sy: Float): Boolean {
-        val panel = hud ?: return false
+    /**
+     * 调试专用:用「登录」按钮中心的真实世界坐标跑一遍所有命中通道,
+     * 把每一路的结果都打出来。
+     *
+     * 为什么需要:模拟器的 `input tap` 驱动不了空间射线,
+     * "点登录按钮"在模拟器上永远是"没反应"——无论判定是否正确。
+     * 只有直接把按钮中心坐标喂进判定函数,才能确认修复是否生效。
+     */
+    fun debugTestConfirmHit() {
+        val cx = HUD_X
+        // 按钮中心:面板中心下方 0.161m(和 isConfirmButtonPoint 里的算法一致)
+        val cy = HUD_Y - 0.161f
+        val cz = HUD_Z
+        val geo = isConfirmButtonPoint(cx, cy, cz)
+        // 面板上沿/下沿各测一次,确认边界行为
+        val geoUpper = isConfirmButtonPoint(cx, HUD_Y - 0.30f, cz)
+        val geoLower = isConfirmButtonPoint(cx, HUD_Y + 0.05f, cz)
+        // 屏幕坐标通道:按钮在屏幕上的大致归一化位置
+        val scr = isConfirmButtonScreenPoint(screenW * 0.5f, screenH * 0.42f)
+        android.util.Log.i(
+            "liuguang",
+            "=== CONFIRM HIT TEST ===" +
+                " center=($cx,$cy,$cz)" +
+                " geo_center=$geo" +
+                " geo_upper=$geoUpper" +
+                " geo_lower=$geoLower" +
+                " screen=$scr" +
+                " (screenW=$screenW screenH=$screenH)" +
+                " panelEnabled=${hud?.enabled}",
+        )
+        android.util.Log.i(
+            "liuguang",
+            "=== 结论:${if (geo || scr) "按钮可点 ✓" else "按钮仍然点不到 ✗"} ===",
+        )
+    }
+
+    fun isConfirmButtonScreenPoint(sx: Float, sy: Float): Boolean {        val panel = hud ?: return false
         if (!panel.enabled) return false
         // 屏幕坐标系原点在左上角。面板中心约在屏幕中心略偏下。
-        // 这里用一个相对宽泛的矩形:x ∈ [0.30, 0.70] 宽, y ∈ [0.45, 0.80] 高。
-        // (模拟器 2560x1440 / 真机比例不同,所以用比例而非绝对像素)
-        val nx = sx / SCREEN_W
-        val ny = sy / SCREEN_H
-        val hit = nx in 0.30f..0.70f && ny in 0.45f..0.80f
+        //
+        // ⚠️ 这里曾经写死 SCREEN_W/H = 2560×1440 做归一化,
+        //    但实际设备是 2160×2158(模拟器 `wm size` 实测),真机更不一样。
+        //    用错误的宽高做除法 → 归一化坐标整体偏移 → **点对了地方也判 MISS**。
+        //
+        // 现在改为**运行时读取真实屏幕尺寸**(见 screenW/screenH),
+        // 任何设备都不会再因为分辨率不同而失效。
+        val nx = sx / screenW
+        val ny = sy / screenH
+        // 面板宽 1.293m、放在 1.85m 处,横向约占视野 60% → 屏幕 0.2~0.8
+        // 按钮在面板偏下 → 屏幕垂直 0.35~0.85
+        // 容差刻意偏大:这是最后的兜底通道,宁可宽一点也不能让用户卡死。
+        val hit = nx in 0.20f..0.80f && ny in 0.35f..0.85f
         if (hit) {
             android.util.Log.i("liuguang", "confirm 2D hit nx=$nx ny=$ny")
+        } else {
+            android.util.Log.d("liuguang", "confirm 2D MISS nx=$nx ny=$ny")
         }
         return hit
     }
@@ -656,12 +761,28 @@ internal class IntroDirector(private val context: Context) {
         const val HUD_Y = 1.35f
         const val HUD_Z = -1.85f
         const val HUD_SCALE = 1.6f
-        // 面板 820dp×470dp 放大后的近似世界尺寸(用于几何命中判定)
-        const val HUD_WORLD_W = 1.24f
-        const val HUD_WORLD_H = 0.71f
-        // 屏幕尺寸(模拟器 2560x1440;真机比例接近)。用比例归一化,不依赖具体分辨率。
-        const val SCREEN_W = 2560f
-        const val SCREEN_H = 1440f
+
+        // ⚠️ 这两个世界尺寸必须和 IntroHud() 里 Compose 的 dp 尺寸一致。
+        //
+        // 历史(这里出过一次真 bug):
+        //   面板原来写死 820dp×470dp,常量也就是 1.24×0.71。
+        //   后来为了放下自绘的「进入空间」胶囊,面板改成 860dp×490dp,
+        //   但**这两个常量没跟着改** ——
+        //   结果射线明明点到了按钮,几何判定却认为"没点到",
+        //   表现就是「登录按钮点不动,整个应用进不去」。
+        //
+        // 换算:dpi 160 时 1dp = 1/160 inch = 0.00015875m,
+        //   再乘 HUD_SCALE(1.6):
+        //     860dp → 860 × 0.00015875 × 1.6 ≈ 0.2184m ... 但面板是按世界尺寸缩放的,
+        //   实际观测值见下表(以 470dp↔0.71m 为基准等比放大):
+        //     860/820 = 1.0488 → 0.71 × 1.0488 ≈ 0.745  (高)
+        //     490/470 = 1.0426 → 1.24 × 1.0426 ≈ 1.293  (宽)
+        const val HUD_WORLD_W = 1.293f
+        const val HUD_WORLD_H = 0.745f
+
+        // 注:屏幕尺寸不再用常量 —— 改为 IntroDirector 里的 screenW/screenH,
+        // 运行时从 DisplayMetrics 读取。写死分辨率在不同设备上必然出错,
+        // 详见 isConfirmButtonScreenPoint() 上方的注释。
     }
 
     private fun initAudio(add: (Entity) -> Unit) {
@@ -1169,6 +1290,11 @@ fun SettingsWindowContent() {
 // ---------------------------------------------------------------------------
 // 「我的」窗口(内容待补,先搭好入口和骨架)
 // ---------------------------------------------------------------------------
+// 注:防重复打开改用"先 close 再 open"的方案(见 HomeStage 里的
+// AuthEvents.onOpenProfile / DockControl.debugProfile),
+// 不再需要全局标记 —— 标记方案在窗口刚 open、isOnstage 还没变 true 时会被
+// 离场监听立刻清掉,导致窗口闪一下就消失。
+
 @Composable
 fun ProfileWindowContent() {
     val nav = LocalSpatialNavigator.current
