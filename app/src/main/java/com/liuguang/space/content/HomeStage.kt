@@ -3,6 +3,8 @@ package com.liuguang.space.content
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -1462,6 +1464,10 @@ fun MemoryWindowContent(memory: Memory) {
     Column(
         modifier = Modifier
             .fillMaxSize()
+            // ⚠️ 必须可滚动:标题 44sp + 时间 28sp + 引言 24sp + 来源标,
+            //    光团标题/内容一长就会超出窗口(最大 420dp),
+            //    超出部分被裁掉 —— 用户会以为"内容丢了"。
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 40.dp, vertical = 24.dp),
         verticalArrangement = Arrangement.Top,
     ) {
@@ -1525,6 +1531,8 @@ fun AudioWindowContent(memory: Memory) {
     Column(
         modifier = Modifier
             .fillMaxSize()
+            // 音频窗口内容不高,但也加滚动兜底(进度条 + 音量 + 时间可能叠超)
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 40.dp, vertical = 24.dp),
         verticalArrangement = Arrangement.Top,
     ) {
@@ -1633,6 +1641,9 @@ fun MenuWindowContent() {
     Column(
         modifier = Modifier
             .fillMaxSize()
+            // 光团操作菜单:标题 + 状态行 + 三个按钮 + 间距 ≈ 320dp,
+            // 已接近窗口上限 360dp。加滚动兜底,避免不同字号下按钮被裁。
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 28.dp, vertical = 22.dp),
         verticalArrangement = Arrangement.Top,
     ) {
@@ -1693,9 +1704,14 @@ fun CreateWindowContent() {
         }
     }
 
+    val scroll = rememberScrollState()
     Column(
         modifier = Modifier
             .fillMaxSize()
+            // ⚠️ 必须可滚动:编辑模式的内容比新建长得多(多出名字 + 可见性区块),
+            //    内容超出窗口时若不能滚,底部按钮就会被裁掉、看不见也点不到。
+            //    这是"修改光团有问题"的直接原因之一。
+            .verticalScroll(scroll)
             .padding(horizontal = 28.dp, vertical = 24.dp),
         verticalArrangement = Arrangement.SpaceBetween,
     ) {

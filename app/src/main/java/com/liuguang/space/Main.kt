@@ -93,7 +93,7 @@ fun mainApp(scope: SpatialAppScope) =
                 }
             }
         }
-        // 长按光团弹出的菜单(修改/删除)
+        // 长按光团弹出的菜单(修改内容 / 重命名 / 删除)
         WindowContainer(
             id = "menu_window",
             resizeType = ContainerResizeType.ContentSize,
@@ -102,9 +102,11 @@ fun mainApp(scope: SpatialAppScope) =
             PicoTheme {
                 Box(
                     modifier = Modifier
+                        // 内容:标题 + 状态行 + 三个按钮 + 间距,原来 maxHeight 360 偏紧,
+                        // 给到 480 留足余量(内容本身也有滚动兜底)
                         .windowConstraints(
-                            minWidth = 320.dp, minHeight = 240.dp,
-                            maxWidth = 420.dp, maxHeight = 360.dp,
+                            minWidth = 340.dp, minHeight = 300.dp,
+                            maxWidth = 460.dp, maxHeight = 480.dp,
                         )
                         .clip(RoundedCornerShape(28.dp))
                         .backgroundMaterial(enable = true, style = Material.Regular),
@@ -113,7 +115,15 @@ fun mainApp(scope: SpatialAppScope) =
                 }
             }
         }
-        // 新建光团窗口
+        // 新建 / 修改光团窗口
+        //
+        // ⚠️ 尺寸必须容得下**最长的那个状态**。实测内容高度:
+        //   新建第一步:标题 + 内容 + 4 素材 + "下一步" ≈ 340dp
+        //   新建第二步(命名):名字 + 可见性 + 确认 ≈ 420dp
+        //   编辑模式:标题 + 内容 + 4 素材 + 名字 + 可见性 + 保存 ≈ 760dp ← 最长
+        //
+        // 之前 maxHeight 只有 560dp,编辑页底部"保存修改"按钮**被裁出窗口**,
+        // 用户看不到也点不到 —— 这就是"修改光团有问题,确定都没有"的根因。
         WindowContainer(
             id = "create_window",
             resizeType = ContainerResizeType.ContentSize,
@@ -123,8 +133,8 @@ fun mainApp(scope: SpatialAppScope) =
                 Box(
                     modifier = Modifier
                         .windowConstraints(
-                            minWidth = 480.dp, minHeight = 320.dp,
-                            maxWidth = 700.dp, maxHeight = 560.dp,
+                            minWidth = 520.dp, minHeight = 360.dp,
+                            maxWidth = 760.dp, maxHeight = 1000.dp,
                         )
                         .clip(RoundedCornerShape(32.dp))
                         .backgroundMaterial(enable = true, style = Material.Regular),
