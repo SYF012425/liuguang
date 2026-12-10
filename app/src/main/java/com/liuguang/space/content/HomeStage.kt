@@ -3146,7 +3146,7 @@ internal class LightClusterScene {
         val disc = Entity().apply {
             components.set(
                 ModelComponent(
-                    MeshResource.createSphere(0.042f),
+                    MeshResource.createSphere(0.030f),
                     darkMat,
                 )
             )
@@ -3158,7 +3158,7 @@ internal class LightClusterScene {
         val barA = Entity().apply {
             components.set(
                 ModelComponent(
-                    MeshResource.createBox(Vector3(0.040f, 0.008f, 0.008f)),
+                    MeshResource.createBox(Vector3(0.028f, 0.0055f, 0.008f)),
                     whiteMat,
                 )
             )
@@ -3170,7 +3170,7 @@ internal class LightClusterScene {
         val barB = Entity().apply {
             components.set(
                 ModelComponent(
-                    MeshResource.createBox(Vector3(0.040f, 0.008f, 0.008f)),
+                    MeshResource.createBox(Vector3(0.028f, 0.0055f, 0.008f)),
                     whiteMat,
                 )
             )
@@ -3186,15 +3186,18 @@ internal class LightClusterScene {
             components.set(
                 CollisionComponent(
                     // 比视觉圆钮略大:小目标难命中,给一点容错
-                    collisionShape = listOf(ShapeResource.createSphere(0.062f)),
+                    collisionShape = listOf(ShapeResource.createSphere(0.048f)),
                     physicsMaterial = PhysicsMaterialResource(),
                 )
             )
             components[TransformComponent::class.java]?.setPosition(
-                // x 从 0.34 收到 0.30:0.34 时圆钮一半探出视频右边缘,
-                // 视觉上像"掉在外面"。视频宽 0.9,半宽 0.45,
-                // 圆钮半径 0.042,留 0.10 边距 → 0.30 刚好在画面内。
-                Vector3(0.30f, 0.13f, 0.03f)
+                // 用户反馈两轮:
+                //   1. "太大" → 圆钮半径 0.042 → 0.030,✕ 笔画同步收
+                //   2. "还可以向右上移动" → x 0.30 → 0.375,y 0.13 → 0.175
+                // 视频 0.9 × 0.5,半宽 0.45 / 半高 0.25。
+                // 0.375 + 0.030 = 0.405,离右边缘 0.045,刚好贴角不越界;
+                // 0.175 + 0.030 = 0.205,离上边缘 0.045,同样贴角。
+                Vector3(0.375f, 0.175f, 0.03f)
             )
             addChild(disc)
             addChild(barA)
