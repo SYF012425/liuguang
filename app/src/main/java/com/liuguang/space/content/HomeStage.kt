@@ -423,6 +423,14 @@ internal object DockControl {
      * 用于验证 3D 视频面板 + 右上角关闭按钮。
      */
     var debugMakeVideoOrb: (() -> Unit)? = null
+    /**
+     * 调试专用:绕过射线,模拟"射线命中了关闭按钮的圆钮子实体"。
+     *
+     * 模拟器的射线点不到 3D 实体,真机上"点 ✕"没法在这里复现。
+     * 这条广播直接走 isVideoCloseButton → closeVideoById 这条真实路径,
+     * 用来确认父链查找和关闭逻辑都正确。
+     */
+    var debugTestCloseButton: (() -> Unit)? = null
 }
 
 // 注:工具条已改为 WindowContainer("dock_window") 实现,
@@ -667,6 +675,22 @@ fun HomeStage() {
         android.util.Log.i("liuguang", "broadcast created memory: 测试光团$suffix")
     }
 
+    DockControl.debugTestCloseButton = {
+        // 找到当前视频的关闭按钮根实体,再拿它的一个**子实体**去模拟命中 ——
+        // 这样才真正验证了"命中子实体也能找到按钮"这个修复。
+        val entry = scene.firstVideoCloseChildForTest()
+        if (entry == null) {
+            android.util.Log.w("liuguang", "DEBUG_TEST_CLOSE_BTN: no video close button")
+        } else {
+            val matches = scene.isVideoCloseButton(entry)
+            val owner = scene.videoCloseOwnerId(entry)
+            android.util.Log.i(
+                "liuguang",
+                "DEBUG_TEST_CLOSE_BTN: isButton=$matches owner=$owner",
+            )
+            if (matches && owner != null) scene.closeVideoById(owner)
+        }
+    }
     // ---- 「我的」页里的光团管理动作 ----
     // 这三个都不依赖"长按选中",直接带 id 调,因为用户是从列表里点的。
     ProfileControl.togglePublic = { id -> scene.toggleMemoryPublic(id) }
@@ -1065,6 +1089,10 @@ fun HomeStage() {
                                     //    因为它是视频面板的**子实体**,两者都命中时
                                     //    要让"更具体的按钮"优先,否则点关闭会被当成"点视频=暂停"。
                                     scene.isVideoCloseButton(target) -> {
+                                        android.util.Log.i(
+                                            "liuguang",
+                                            "hit video close button, moved=$moved",
+                                        )
                                         if (!moved) {
                                             val mid = scene.videoCloseOwnerId(target)
                                             if (mid != null) scene.closeVideoById(mid)
@@ -2784,13 +2812,50 @@ internal class LightClusterScene {
 
     // ---- 视频右上角关闭按钮 ----
 
-    /** 命中的实体是否是某个视频的关闭按钮 */
-    fun isVideoCloseButton(target: Entity): Boolean =
-        videoCloseButtons.values.any { it == target }
+    /**
+     * 命中的实体是否属于某个视频的关闭按钮。
+     *
+     * ⚠️ 必须**沿父链向上找**,不能只做 `==` 比较(这里踩过一次):
+     *    关闭按钮是一个根实体,下面挂了三个**子实体**:
+     *      深色圆钮(disc)、✕ 的两笔(barA / barB)。
+     *    射线命中的是这三个子实体之一 —— 它们的碰撞体才是实际被点到的,
+     *    而 `videoCloseButtons` 里存的是根实体。
+     *
+     *    原来写成 `values.any { it == target }`,子实体永远不等于根实体,
+     *    于是"点关闭按钮"被当成"点了视频面板" → 只触发播放/暂停,
+     *    表现就是**视频关不掉**。
+     *
+     *    修法和 isSceneModel / findPhotoPanel 保持一致:向上找父链。
+     */
+    fun isVideoCloseButton(target: Entity): Boolean = findVideoCloseRoot(target) != null
+
+    /** 向上找关闭按钮的根实体 */
+    private fun findVideoCloseRoot(target: Entity): Entity? {
+        var cur: Entity? = target
+        while (cur != null) {
+            if (videoCloseButtons.containsValue(cur)) return cur
+            cur = cur.getParent()
+        }
+        return null
+    }
 
     /** 关闭按钮属于哪个光团 */
-    fun videoCloseOwnerId(target: Entity): String? =
-        videoCloseButtons.entries.firstOrNull { it.value == target }?.key
+    fun videoCloseOwnerId(target: Entity): String? {
+        val root = findVideoCloseRoot(target) ?: return null
+        return videoCloseButtons.entries.firstOrNull { it.value == root }?.key
+    }
+
+    /**
+     * 测试专用:返回某个关闭按钮的**子实体**(圆钮底)。
+     *
+     * 用途:模拟器射线点不到实体,无法真机复现"点 ✕"。
+     * 这里把子实体交给 isVideoCloseButton 去判,
+     * 正好验证"命中子实体也能识别出按钮"这个修复是否生效。
+     */
+    fun firstVideoCloseChildForTest(): Entity? {
+        val root = videoCloseButtons.values.firstOrNull { it.enabled } ?: return null
+        return root.getChildren().firstOrNull()
+    }
 
     /**
      * 关闭某个光团的视频。
