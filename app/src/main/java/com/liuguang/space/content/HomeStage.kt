@@ -1697,6 +1697,20 @@ fun MenuWindowContent() {
     }
 }
 
+/**
+ * 窗口内文字色:深蓝灰。
+ *
+ * ⚠️ 这个坑踩过三次(工具条图标、我的页面、新建/修改表单)。
+ *   这些窗口都是**乳白磨砂玻璃底**(明度约 92%),
+ *   白字(明度 100%)只差 8%,肉眼几乎看不见。
+ *
+ *   前两次只修了局部,这次统一成常量:
+ *   凡是 backgroundMaterial 浅底上的文字/图标,一律用这个色。
+ */
+private val formInk = Color(0xFF1F2A33)
+private val formInkDim = Color(0x991F2A33)
+private val formInkFaint = Color(0x661F2A33)
+
 @Composable
 fun CreateWindowContent() {
     val context = LocalContext.current
@@ -1738,14 +1752,14 @@ fun CreateWindowContent() {
                     Text(
                         text = if (renaming) "重命名" else "留光",
                         fontSize = 36.sp,
-                        color = Color.White,
+                        color = formInk,
                     )
                 }
                 Spacer(modifier = Modifier.height(24.dp))
                 Text(
                     text = if (renaming) "给这个光团换一个名字" else "给这个光团命名",
                     fontSize = 18.sp,
-                    color = Color.White,
+                    color = formInkDim,
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 TextField(
@@ -1763,7 +1777,7 @@ fun CreateWindowContent() {
                 Text(
                     text = "谁能看见",
                     fontSize = 18.sp,
-                    color = Color.White,
+                    color = formInk,
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 Row(
@@ -1823,13 +1837,13 @@ fun CreateWindowContent() {
                     Text(
                         text = if (editing) "修改光团" else "留光",
                         fontSize = 36.sp,
-                        color = Color.White,
+                        color = formInk,
                     )
                 }
                 Spacer(modifier = Modifier.height(22.dp))
 
                 // 标题输入框(窗口第一行)
-                Text(text = "标题", fontSize = 16.sp, color = Color.White.copy(alpha = 0.9f))
+                Text(text = "标题", fontSize = 16.sp, color = formInkDim)
                 Spacer(modifier = Modifier.height(6.dp))
                 TextField(
                     value = CreateState.title.value,
@@ -1841,7 +1855,7 @@ fun CreateWindowContent() {
                 Spacer(modifier = Modifier.height(14.dp))
 
                 // 内容输入框(想说的话)
-                Text(text = "内容", fontSize = 16.sp, color = Color.White.copy(alpha = 0.9f))
+                Text(text = "内容", fontSize = 16.sp, color = formInkDim)
                 Spacer(modifier = Modifier.height(6.dp))
                 TextField(
                     value = CreateState.content.value,
@@ -1887,7 +1901,7 @@ fun CreateWindowContent() {
                 }
                 if (selectedText.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(12.dp))
-                    Text(text = selectedText, fontSize = 15.sp, color = Color.White)
+                    Text(text = selectedText, fontSize = 15.sp, color = formInk)
                 }
 
                 // ---- 编辑模式:名字和可见性直接在这一页改 ----
@@ -1895,7 +1909,7 @@ fun CreateWindowContent() {
                 // 编辑时没必要再翻一页,就地改完直接保存更顺。
                 if (editing) {
                     Spacer(modifier = Modifier.height(18.dp))
-                    Text(text = "名字", fontSize = 16.sp, color = Color.White.copy(alpha = 0.9f))
+                    Text(text = "名字", fontSize = 16.sp, color = formInkDim)
                     Spacer(modifier = Modifier.height(6.dp))
                     TextField(
                         value = CreateState.name.value,
@@ -1905,7 +1919,7 @@ fun CreateWindowContent() {
                     )
 
                     Spacer(modifier = Modifier.height(16.dp))
-                    Text(text = "谁能看见", fontSize = 16.sp, color = Color.White.copy(alpha = 0.9f))
+                    Text(text = "谁能看见", fontSize = 16.sp, color = formInkDim)
                     Spacer(modifier = Modifier.height(8.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1989,12 +2003,17 @@ private fun VisibilityOption(
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(14.dp))
+            // ⚠️ 卡片底色/描边/文字都必须是**深色系**:
+            //    外层窗口是乳白磨砂玻璃(明度 ~92%),
+            //    原来用白色 20% 半透明底 + 白描边 + 白字,
+            //    实测整个卡片几乎看不见,只能隐约看到轮廓。
+            //    现在改为深色低透明度:选中时明显加深,未选中时很淡。
             .background(
-                if (selected) Color(0x33FFFFFF) else Color(0x14FFFFFF)
+                if (selected) Color(0x1A1F2A33) else Color(0x0A1F2A33)
             )
             .border(
                 width = if (selected) 2.dp else 1.dp,
-                color = if (selected) Color.White else Color(0x33FFFFFF),
+                color = if (selected) formInk else Color(0x331F2A33),
                 shape = RoundedCornerShape(14.dp),
             )
             .clickable(onClick = onClick)
@@ -2004,12 +2023,12 @@ private fun VisibilityOption(
         Text(
             text = if (selected) "● $title" else "○ $title",
             fontSize = 17.sp,
-            color = if (selected) Color.White else Color.White.copy(alpha = 0.6f),
+            color = if (selected) formInk else formInkDim,
         )
         Text(
             text = desc,
             fontSize = 13.sp,
-            color = Color.White.copy(alpha = if (selected) 0.75f else 0.45f),
+            color = if (selected) formInkDim else formInkFaint,
         )
     }
 }
