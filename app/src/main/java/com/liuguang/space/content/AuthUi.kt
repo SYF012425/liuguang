@@ -26,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -48,9 +49,24 @@ import com.pico.spatial.ui.platform.containers.LocalSpatialNavigator
 // 3. AuthState.showLogin 默认必须是 false,否则 Stage 第一帧就把输入吞掉。
 // ---------------------------------------------------------------------------
 
-private val authCyan = Color(0xFF9DF0FF)
-private val authDim = Color(0xFFEDF4FF)
-private val authCard = Color(0x33FFFFFF)
+/**
+ * 登录/注册页的配色。
+ *
+ * ⚠️ 全部改成**深色系**(2026-12-10):
+ *   这个窗口的底板是 `backgroundMaterial(Material.Regular)` 乳白磨砂(明度约 92%)。
+ *   原来整套配色是白色系(authCyan #9DF0FF / authDim #EDF4FF / Color.White),
+ *   实测截图里「留光」「登录」「用户名」「密码」「还没有账号?」几乎全看不见,
+ *   只剩「进入空间」那个深色按钮能认出来。
+ *
+ *   这已经是同一类问题的第五次(工具条 / 我的 / 表单 / 光团窗口 / 登录页)。
+ *   规律:**浅色磨砂底上只能用深色文字。**
+ */
+private val authInk = Color(0xFF1F2A33)      // 主文字
+private val authInkDim = Color(0x991F2A33)  // 次要文字
+private val authInkFaint = Color(0x661F2A33) // 辅助文字 / 占位
+private val authAccent = Color(0xFF1A6B85)   // 强调色:深青,不是亮青(亮青在浅底上飘)
+private val authCard = Color(0x0F1F2A33)     // 卡片底:极淡的墨色,靠边界区分层次
+private val authCardBorder = Color(0x1A1F2A33)
 
 /**
  * 认证窗口的统一入口:内部在「登录」和「注册」之间切换。
@@ -95,9 +111,9 @@ fun LoginContent() {
         AuthBrand()
         Spacer(modifier = Modifier.height(22.dp))
 
-        Text(text = "登录", fontSize = 28.sp, color = Color.White)
+        Text(text = "登录", fontSize = 28.sp, color = authInk)
         Spacer(modifier = Modifier.height(6.dp))
-        Text(text = "登录后,你留下的光团只有你能看见", fontSize = 16.sp, color = authDim)
+        Text(text = "登录后,你留下的光团只有你能看见", fontSize = 16.sp, color = authInkDim)
         Spacer(modifier = Modifier.height(18.dp))
 
         // ---- 表单卡片 ----
@@ -139,29 +155,44 @@ fun LoginContent() {
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0x4DFF5A5A))
+                        .background(Color(0x1AC0392B))
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                 ) {
-                    Text(text = error ?: "", fontSize = 15.sp, color = Color(0xFFFFD0D0))
+                    Text(text = error ?: "", fontSize = 15.sp, color = Color(0xFFB03A2E))
                 }
             }
         }
 
         Spacer(modifier = Modifier.height(20.dp))
 
-        Button(
-            onClick = {
-                val err = AuthControl.login?.invoke(name.text.trim(), password.text)
-                if (err == null) {
-                    error = null
-                    AuthState.currentUser.value = name.text.trim()
-                } else {
-                    error = err
-                }
-            },
-            modifier = Modifier.fillMaxWidth().height(58.dp),
+        // ⚠️ 不用 PICO 默认 Button:
+        //    它是深灰胶囊,在这块乳白磨砂上虽然能看见,但**看不出是主操作** ——
+        //    整个页面唯一该突出的东西,反而最没存在感。
+        //    改成实心深青胶囊:浅底上对比最强,且和品牌色一致。
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(58.dp)
+                .clip(RoundedCornerShape(29.dp))
+                .background(authAccent)
+                .clickable {
+                    val err = AuthControl.login?.invoke(name.text.trim(), password.text)
+                    if (err == null) {
+                        error = null
+                        AuthState.currentUser.value = name.text.trim()
+                    } else {
+                        error = err
+                    }
+                },
+            contentAlignment = Alignment.Center,
         ) {
-            Text(text = "进入空间", fontSize = 20.sp, color = Color.White)
+            Text(
+                text = "进入空间",
+                fontSize = 20.sp,
+                fontWeight = FontWeight(600),
+                letterSpacing = 1.5.sp,
+                color = Color.White,
+            )
         }
 
         Spacer(modifier = Modifier.height(14.dp))
@@ -171,7 +202,7 @@ fun LoginContent() {
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
-                .background(Color(0x1AFFFFFF))
+                .background(authCard)
                 .clickable {
                     name = TextFieldValue("cs")
                     password = TextFieldValue("123456")
@@ -181,9 +212,9 @@ fun LoginContent() {
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(text = "演示账号  cs / 123456", fontSize = 14.sp, color = authDim)
+            Text(text = "演示账号  cs / 123456", fontSize = 14.sp, color = authInkDim)
             Spacer(modifier = Modifier.width(8.dp))
-            Text(text = "点击填入", fontSize = 14.sp, color = authCyan)
+            Text(text = "点击填入", fontSize = 14.sp, color = authAccent)
         }
 
         Spacer(modifier = Modifier.height(16.dp))
@@ -193,7 +224,7 @@ fun LoginContent() {
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(text = "还没有账号?", fontSize = 15.sp, color = authDim)
+            Text(text = "还没有账号?", fontSize = 15.sp, color = authInkDim)
             Spacer(modifier = Modifier.width(8.dp))
             Box(
                 modifier = Modifier
@@ -204,7 +235,7 @@ fun LoginContent() {
                     }
                     .padding(horizontal = 8.dp, vertical = 6.dp),
             ) {
-                Text(text = "注册 ›", fontSize = 16.sp, color = authCyan)
+                Text(text = "注册 ›", fontSize = 16.sp, color = authAccent)
             }
         }
         Spacer(modifier = Modifier.height(10.dp))
@@ -230,9 +261,9 @@ fun RegisterContent() {
         AuthBrand()
         Spacer(modifier = Modifier.height(20.dp))
 
-        Text(text = "创建账号", fontSize = 28.sp, color = Color.White)
+        Text(text = "创建账号", fontSize = 28.sp, color = authInk)
         Spacer(modifier = Modifier.height(6.dp))
-        Text(text = "你的光团属于你,别人看不见", fontSize = 16.sp, color = authDim)
+        Text(text = "你的光团属于你,别人看不见", fontSize = 16.sp, color = authInkDim)
         Spacer(modifier = Modifier.height(16.dp))
 
         Column(
@@ -286,33 +317,45 @@ fun RegisterContent() {
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0x4DFF5A5A))
+                        .background(Color(0x1AC0392B))
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                 ) {
-                    Text(text = error ?: "", fontSize = 15.sp, color = Color(0xFFFFD0D0))
+                    Text(text = error ?: "", fontSize = 15.sp, color = Color(0xFFB03A2E))
                 }
             }
         }
 
         Spacer(modifier = Modifier.height(18.dp))
 
-        Button(
-            onClick = {
-                if (password.text != password2.text) {
-                    error = "两次输入的密码不一致"
-                } else {
-                    val err = AuthControl.register?.invoke(name.text.trim(), password.text)
-                    if (err == null) {
-                        error = null
-                        AuthState.currentUser.value = name.text.trim()
+        // 同登录页:实心深青胶囊,让主操作在浅底上最突出
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(58.dp)
+                .clip(RoundedCornerShape(29.dp))
+                .background(authAccent)
+                .clickable {
+                    if (password.text != password2.text) {
+                        error = "两次输入的密码不一致"
                     } else {
-                        error = err
+                        val err = AuthControl.register?.invoke(name.text.trim(), password.text)
+                        if (err == null) {
+                            error = null
+                            AuthState.currentUser.value = name.text.trim()
+                        } else {
+                            error = err
+                        }
                     }
-                }
-            },
-            modifier = Modifier.fillMaxWidth().height(58.dp),
+                },
+            contentAlignment = Alignment.Center,
         ) {
-            Text(text = "创建并进入", fontSize = 20.sp, color = Color.White)
+            Text(
+                text = "创建并进入",
+                fontSize = 20.sp,
+                fontWeight = FontWeight(600),
+                letterSpacing = 1.5.sp,
+                color = Color.White,
+            )
         }
 
         Spacer(modifier = Modifier.height(14.dp))
@@ -322,7 +365,7 @@ fun RegisterContent() {
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(text = "已经有账号?", fontSize = 15.sp, color = authDim)
+            Text(text = "已经有账号?", fontSize = 15.sp, color = authInkDim)
             Spacer(modifier = Modifier.width(8.dp))
             Box(
                 modifier = Modifier
@@ -333,7 +376,7 @@ fun RegisterContent() {
                     }
                     .padding(horizontal = 8.dp, vertical = 6.dp),
             ) {
-                Text(text = "去登录 ›", fontSize = 16.sp, color = authCyan)
+                Text(text = "去登录 ›", fontSize = 16.sp, color = authAccent)
             }
         }
         Spacer(modifier = Modifier.height(10.dp))
@@ -348,29 +391,35 @@ private fun AuthBrand() {
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(contentAlignment = Alignment.Center) {
+            // 外圈:淡墨光环,给中间的光点一点"呼吸"的底
             Box(
                 modifier = Modifier
                     .size(54.dp)
                     .clip(RoundedCornerShape(27.dp))
-                    .background(Color(0x24FFFFFF)),
+                    .background(authCard),
             )
+            // 内圈光点。
+            // ⚠️ 原来是白→浅蓝的径向渐变,在乳白磨砂底上完全看不见(白上白)。
+            //    改成深青中心 → 淡青边缘:中心实、边缘虚,像一颗真的光点。
             Box(
                 modifier = Modifier
                     .size(24.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(
-                        Brush.radialGradient(listOf(Color.White, Color(0xEEE8F6FF)))
+                        Brush.radialGradient(
+                            colors = listOf(Color(0xFF1A6B85), Color(0x337FE7FF)),
+                        )
                     ),
             )
         }
         Spacer(modifier = Modifier.height(12.dp))
-        Text(text = "留光", fontSize = 38.sp, color = Color.White)
+        Text(text = "留光", fontSize = 38.sp, color = authInk)
         Spacer(modifier = Modifier.height(6.dp))
-        Text(text = "把这一刻,留在这里", fontSize = 15.sp, color = authDim)
+        Text(text = "把这一刻,留在这里", fontSize = 15.sp, color = authInkDim)
     }
 }
 
 @Composable
 private fun AuthFieldLabel(text: String) {
-    Text(text = text, fontSize = 15.sp, color = Color.White)
+    Text(text = text, fontSize = 15.sp, color = authInk)
 }
