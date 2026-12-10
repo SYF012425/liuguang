@@ -1447,6 +1447,20 @@ private fun DockItem(
     }
 }
 
+/**
+ * 窗口内文字色:深蓝灰。
+ *
+ * ⚠️ 这个坑踩过三次(工具条图标、我的页面、新建/修改表单、光团内容窗口)。
+ *   这些窗口都是**乳白磨砂玻璃底**(明度约 92%),
+ *   白字(明度 100%)只差 8%,肉眼几乎看不见。
+ *
+ *   前几次只修了局部,现在统一成常量:
+ *   凡是 backgroundMaterial 浅底上的文字/图标,一律用这一组。
+ */
+private val formInk = Color(0xFF1F2A33)
+private val formInkDim = Color(0x991F2A33)
+private val formInkFaint = Color(0x661F2A33)
+
 @Composable
 fun MemoryWindowContent(memory: Memory) {
     val navigator = LocalSpatialNavigator.current
@@ -1481,11 +1495,13 @@ fun MemoryWindowContent(memory: Memory) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (memory.title.isNotEmpty()) {
-                Text(text = memory.title, fontSize = 44.sp, color = Color.White)
+                // ⚠️ 深色文字:窗口是乳白磨砂底,白字会糊掉(和表单同一问题)
+                Text(text = memory.title, fontSize = 44.sp, color = formInk)
             }
             Button(
                 onClick = { navigator.closeWindowContainer() },
             ) {
+                // 按钮内白字正确(Button 自带深色底)
                 Text(text = "✕", fontSize = 26.sp, color = Color.White)
             }
         }
@@ -1494,11 +1510,11 @@ fun MemoryWindowContent(memory: Memory) {
         val timeText = memory.displayTime()
         if (timeText.isNotEmpty()) {
             Spacer(modifier = Modifier.height(22.dp))
-            Text(text = timeText, fontSize = 28.sp, color = Color.White.copy(alpha = 0.92f))
+            Text(text = timeText, fontSize = 28.sp, color = formInkDim)
         }
         if (memory.quote.isNotEmpty()) {
             Spacer(modifier = Modifier.height(22.dp))
-            Text(text = memory.quote, fontSize = 24.sp, color = Color.White.copy(alpha = 0.92f))
+            Text(text = memory.quote, fontSize = 24.sp, color = formInkDim)
         }
 
         // ---- 来源标注 ----
@@ -1507,7 +1523,7 @@ fun MemoryWindowContent(memory: Memory) {
         Text(
             text = if (memory.source == SOURCE_MAP) "地图光团 · 待开发" else "我的光团",
             fontSize = 16.sp,
-            color = Color.White.copy(alpha = 0.5f),
+            color = formInkFaint,
         )
     }
 }
@@ -1545,7 +1561,7 @@ fun AudioWindowContent(memory: Memory) {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(text = "音频", fontSize = 36.sp, color = Color.White)
+            Text(text = "音频", fontSize = 36.sp, color = formInk)
             Button(
                 onClick = {
                     AudioState.controllers[memory.id]?.stop()
@@ -1615,13 +1631,13 @@ fun AudioWindowContent(memory: Memory) {
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text(text = formatTime(posMs), fontSize = 14.sp, color = Color.White.copy(alpha = 0.9f))
-                Text(text = formatTime(durMs), fontSize = 14.sp, color = Color.White.copy(alpha = 0.9f))
+                Text(text = formatTime(posMs), fontSize = 14.sp, color = formInkDim)
+                Text(text = formatTime(durMs), fontSize = 14.sp, color = formInkDim)
             }
         }
 
         Spacer(modifier = Modifier.height(14.dp))
-        Text(text = "音量", fontSize = 18.sp, color = Color.White.copy(alpha = 0.9f))
+        Text(text = "音量", fontSize = 18.sp, color = formInkDim)
         Spacer(modifier = Modifier.height(6.dp))
         Slider(
             value = vol,
@@ -1696,20 +1712,6 @@ fun MenuWindowContent() {
         }
     }
 }
-
-/**
- * 窗口内文字色:深蓝灰。
- *
- * ⚠️ 这个坑踩过三次(工具条图标、我的页面、新建/修改表单)。
- *   这些窗口都是**乳白磨砂玻璃底**(明度约 92%),
- *   白字(明度 100%)只差 8%,肉眼几乎看不见。
- *
- *   前两次只修了局部,这次统一成常量:
- *   凡是 backgroundMaterial 浅底上的文字/图标,一律用这个色。
- */
-private val formInk = Color(0xFF1F2A33)
-private val formInkDim = Color(0x991F2A33)
-private val formInkFaint = Color(0x661F2A33)
 
 @Composable
 fun CreateWindowContent() {
