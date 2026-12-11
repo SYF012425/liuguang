@@ -2172,8 +2172,14 @@ fun CreateWindowContent() {
                 Spacer(modifier = Modifier.height(14.dp))
 
                 // 内容输入框(想说的话)
+                //
+                // ⚠️ 标签和输入框之间的间距从 6dp 加到 10dp(2026-12-11):
+                //    用户反馈「内容」显示成「_容」——首字被输入框盖住。
+                //    原因是 PICO 的 TextField 在有焦点时,绘制区域会略微超出自身 bounds
+                //    (给 caret/下划线留空间),6dp 的间距不够,它就把上面那个 Text 的下缘盖掉了。
+                //    10dp 是实测下来既不影响紧凑感、又能完全避开遮挡的最小值。
                 Text(text = "内容", fontSize = 16.sp, color = formInkDim)
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(10.dp))
                 TextField(
                     value = CreateState.content.value,
                     onValueChange = { CreateState.content.value = it },
@@ -2227,7 +2233,8 @@ fun CreateWindowContent() {
                 if (editing) {
                     Spacer(modifier = Modifier.height(18.dp))
                     Text(text = "名字", fontSize = 16.sp, color = formInkDim)
-                    Spacer(modifier = Modifier.height(6.dp))
+                    // 同上:6dp → 10dp,避免输入框盖住标签下缘
+                    Spacer(modifier = Modifier.height(10.dp))
                     TextField(
                         value = CreateState.name.value,
                         onValueChange = { CreateState.name.value = it },
@@ -2236,7 +2243,16 @@ fun CreateWindowContent() {
                     )
 
                     Spacer(modifier = Modifier.height(16.dp))
-                    Text(text = "谁能看见", fontSize = 16.sp, color = formInkDim)
+                    // 「谁能看见」显示成「_能看见」也是同一个原因:
+                    // 它紧跟在上面那个 TextField 之后,被输入框的绘制区域盖住了首字。
+                    // 16dp 间距本来够,但 PICO 的 TextField 多行/单行表现不同,
+                    // 这里再加一条上移保险:给标签自身留一点上边距。
+                    Text(
+                        text = "谁能看见",
+                        fontSize = 16.sp,
+                        color = formInkDim,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
                     Spacer(modifier = Modifier.height(8.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
