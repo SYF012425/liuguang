@@ -385,15 +385,64 @@ object AudioState {
     }
 }
 
-// 视频播放状态(当前打开的视频光团 id + 进度/音量)
+/**
+ * 视频播放状态。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * ⚠️ 从"全局单例"改成"按光团 id 分组"(2026-12-11)
+ *
+ * 用户要求:
+ *   「不要就算光团有视频用户不关原来的视频就不关,
+ *     而且应该每个视频都有独立的控制条,允许几个视频共存」
+ *
+ * 旧设计的问题(都是"只有一个 activeId"导致的):
+ *   1. 打开任何光团都会杀掉正在播的视频(哪怕新光团根本没视频);
+ *   2. 控制条只有一个实例,addChild 会把它从旧视频面板上"搬走",
+ *      所以同时开两个视频时,只有一个有控制条;
+ *   3. 关掉非 active 的视频会把 active 视频的控制条一起藏掉。
+ *
+ * 新结构:每个光团 id 一份独立状态,互不干扰。
+ *   控制条也改成每个视频一个(见 videoControlPanels)。
+ * ══════════════════════════════════════════════════════════════
+ */
 object VideoState {
-    val activeId = mutableStateOf<String?>(null) // 当前正在播放的视频光团 id
+    /**
+     * 已打开视频的状态表:光团 id → 该视频的播放状态。
+     *
+     * 用一个可观察的 Map,是因为 Compose 里每个控制条要读自己那一份;
+     * 用 mutableStateMapOf 才能在某一项变化时只重组对应的控制条。
+     */
+    val states = androidx.compose.runtime.mutableStateMapOf<String, VideoPlaybackState>()
+
+    /** 取某个视频的状态;不存在就创建一份默认值(暂停、音量 0.8) */
+    fun of(id: String): VideoPlaybackState =
+        states.getOrPut(id) { VideoPlaybackState() }
+
+    /**
+     * 兼容旧代码的"当前视频"。
+     *
+     * ⚠️ 现在不再有"唯一当前视频"的概念,这个字段只用于
+     *    「最近一次被操作的那个视频」—— 比如调试广播需要知道该操作谁。
+     *    真正的播放状态请用 [of] 按 id 取。
+     */
+    val activeId = mutableStateOf<String?>(null)
+
+    /** 当前是否存在任意正在播放的视频(用于统计/调试) */
+    fun anyPlaying(): Boolean = states.values.any { it.playing.value }
+}
+
+/**
+ * 单个视频的播放状态。
+ *
+ * 每个字段都是独立的 Compose 状态 —— 多个视频各自的进度/音量/播放中互不影响。
+ */
+class VideoPlaybackState {
     val playing = mutableStateOf(false)
     val positionMs = mutableStateOf(0L)
     val durationMs = mutableStateOf(0L)
     val volume = mutableStateOf(0.8f)
-    val seekTargetMs = mutableStateOf(-1L) // -1 表示无 seek 请求;否则为目标毫秒
-    val isSeeking = mutableStateOf(false)  // seek 期间暂停进度轮询覆盖
+    val seekTargetMs = mutableStateOf(-1L)
+    val isSeeking = mutableStateOf(false)
 }
 
 
@@ -717,22 +766,22 @@ fun HomeStage() {
         }
     }
     DockControl.debugTestPlayButton = {
-        // 拿控制条接收盒自己当 target:验证 isVideoControlPanel 能否识别 + 播放状态翻转
-        val before = VideoState.playing.value
+        // 拿控制条接收盒自己当 target:验证能否识别出"是哪个视频的控制条" + 播放状态翻转
         val target = scene.videoControlHitBoxForTest()
         if (target == null) {
             android.util.Log.w("liuguang", "DEBUG_TEST_PLAY_BTN: no hitbox")
         } else {
-            val matches = scene.isVideoControlPanel(target)
+            val owner = scene.videoControlOwnerOf(target)
+            val before = owner?.let { VideoState.of(it).playing.value }
             android.util.Log.i(
                 "liuguang",
-                "DEBUG_TEST_PLAY_BTN: isControl=$matches playingBefore=$before",
+                "DEBUG_TEST_PLAY_BTN: owner=$owner playingBefore=$before",
             )
-            if (matches) {
-                scene.toggleVideoPlay()
+            if (owner != null) {
+                scene.toggleVideoPlayById(owner)
                 android.util.Log.i(
                     "liuguang",
-                    "DEBUG_TEST_PLAY_BTN: playingAfter=${VideoState.playing.value}",
+                    "DEBUG_TEST_PLAY_BTN: playingAfter=${VideoState.of(owner).playing.value}",
                 )
             }
         }
@@ -815,9 +864,11 @@ fun HomeStage() {
             // 视频控制条是独立实体(不能 addChild 到视频面板下,否则不渲染),
             // 每帧把它的世界坐标贴到视频下方,视频跟着观察者转动时它也跟着走。
             scene.syncVideoControlPosition()
-            // 控制条的**点击接收器**也跟着走。
-            // 贴片里的 Compose 按钮收不到空间射线点击,所以另加了一个隐形碰撞盒;
-            // 它是独立实体,必须每帧同步位置,否则点到的位置和看到的位置会错开。
+            // 控制条的**点击接收器**:贴片里的 Compose 按钮收不到空间射线点击,
+            // 所以每个视频各配一个隐形碰撞盒。它是独立实体,必须每帧同步位置,
+            // 否则"看到的按钮位置"和"能点到的位置"会错开。
+            // 这个调用是幂等的:只为还没有盒子的视频补建,已有的不动。
+            scene.ensureVideoControlHitBoxes()
             scene.syncVideoControlHitBox()
             intro.tick()
             delay(16L)
@@ -901,45 +952,56 @@ fun HomeStage() {
         }
     }
 
-    // 视频控制面板:播放/暂停/音量/进度 同步到 CypressMediaPlayer
-    LaunchedEffect(VideoState.playing.value) {
-        val p = scene.currentVideoPlayer() ?: return@LaunchedEffect
-        if (VideoState.playing.value) {
-            p.play()
-        } else {
-            p.pause()
+    // ---- 视频状态同步:每个视频各自独立,互不干扰 ----
+    //
+    // ⚠️ 这段原来是"跟随唯一 activeId"的写法,现在改成遍历所有已打开的视频。
+    //    用户要求允许多个视频共存、各自独立控制,所以同步逻辑也必须按 id 处理,
+    //    不能再"只同步当前那一个"。
+
+    /** 已打开视频的 id 集合快照,用于让下面的 LaunchedEffect 感知增删 */
+    val openVideoIds = VideoState.states.keys.toList()
+
+    // 播放/暂停:逐个比对状态,只对变化过的播放器下发指令
+    LaunchedEffect(openVideoIds, VideoState.states.entries.map { it.value.playing.value }) {
+        VideoState.states.forEach { (id, st) ->
+            val p = scene.playerOf(id) ?: return@forEach
+            try {
+                if (st.playing.value) p.play() else p.pause()
+            } catch (e: Exception) {
+                android.util.Log.e("liuguang", "sync play failed $id: ${e.message}")
+            }
         }
     }
-    LaunchedEffect(VideoState.volume.value) {
-        scene.currentVideoPlayer()?.setVolume(VideoState.volume.value)
-    }
-    // seek 桥接
-    LaunchedEffect(VideoState.seekTargetMs.value) {
-        val t = VideoState.seekTargetMs.value
-        if (t >= 0) {
-            VideoState.isSeeking.value = true
-            VideoState.positionMs.value = t
-            scene.currentVideoPlayer()?.seekTo(t)
-            VideoState.seekTargetMs.value = -1L
-            // seek 是异步的,等播放器真正跳转完成(最多 1.5s),期间进度条锁定在目标值
-            delay(1500L)
-            VideoState.isSeeking.value = false
+    // 音量
+    LaunchedEffect(openVideoIds, VideoState.states.entries.map { it.value.volume.value }) {
+        VideoState.states.forEach { (id, st) ->
+            scene.playerOf(id)?.setVolume(st.volume.value)
         }
     }
-    // 视频控制窗口 open/close
-    LaunchedEffect(VideoState.activeId.value) {
-        // 不再用独立窗口,点视频面板控制播放/暂停
+    // seek 桥接:每个视频各自的 seekTargetMs 独立处理
+    LaunchedEffect(openVideoIds, VideoState.states.entries.map { it.value.seekTargetMs.value }) {
+        VideoState.states.forEach { (id, st) ->
+            val t = st.seekTargetMs.value
+            if (t >= 0) {
+                st.isSeeking.value = true
+                st.positionMs.value = t
+                scene.playerOf(id)?.seekTo(t)
+                st.seekTargetMs.value = -1L
+            }
+        }
     }
-    // 进度轮询
-    LaunchedEffect(VideoState.activeId.value) {
-        // 注意:不能在这里用 `?: return` 提前退出。视频是异步 prepare 的,
+    // 进度轮询:所有正在播放的视频都刷新自己的进度
+    LaunchedEffect(openVideoIds) {
+        // 注意:不能提前 return 退出。视频是异步 prepare 的,
         // 光团刚打开时播放器可能还没就绪,提前退出会导致进度条再也不更新。
-        while (VideoState.activeId.value != null) {
-            val p = scene.currentVideoPlayer()
-            if (p != null && VideoState.playing.value && !VideoState.isSeeking.value) {
-                VideoState.positionMs.value = p.getCurrentPosition()
-                val d = p.getDuration()
-                if (d > 0L) VideoState.durationMs.value = d
+        while (VideoState.states.isNotEmpty()) {
+            VideoState.states.forEach { (id, st) ->
+                val p = scene.playerOf(id) ?: return@forEach
+                if (st.playing.value && !st.isSeeking.value) {
+                    st.positionMs.value = p.getCurrentPosition()
+                    val d = p.getDuration()
+                    if (d > 0L) st.durationMs.value = d
+                }
             }
             delay(500L)
         }
@@ -1153,19 +1215,25 @@ fun HomeStage() {
                                         }
                                     }
                                     // 视频控制条的点击接收器(贴片本身收不到点击)
+                                    // 必须排在 isVideoPanel 之前:接收盒是独立实体,
+                                    // 但它落在视频面板的视觉范围内,两者可能都命中。
                                     scene.isVideoControlPanel(target) -> {
                                         if (!moved) {
-                                            scene.toggleVideoPlay()
-                                            android.util.Log.i(
-                                                "liuguang",
-                                                "hit video control box -> toggle play",
-                                            )
+                                            val mid = scene.videoControlOwnerOf(target)
+                                            if (mid != null) {
+                                                scene.toggleVideoPlayById(mid)
+                                                android.util.Log.i(
+                                                    "liuguang",
+                                                    "hit video control box -> toggle $mid",
+                                                )
+                                            }
                                         }
                                     }
                                     scene.isVideoPanel(target) -> {
-                                        // 点视频面板 → 播放/暂停切换
+                                        // 点视频面板 → 播放/暂停切换(只影响这一个视频)
                                         if (!moved) {
-                                            scene.toggleVideoPlay()
+                                            val mid = scene.videoPanelOwnerId(target)
+                                            if (mid != null) scene.toggleVideoPlayById(mid)
                                         }
                                     }
                                     scene.isPhotoPanel(target) -> {
@@ -1293,9 +1361,23 @@ fun HomeStage() {
                     )
                 }
             }
-            // 视频控制面板(播放/暂停 + 进度 + 音量)
-            AttachmentPanel("video_control") {
-                VideoControlPanel()
+            // 视频控制条:每个光团一条(用户要求「每个视频都有独立的控制条」)。
+            //
+            // ⚠️ 为什么按索引预声明多条,而不是共用一条:
+            //    AttachmentPanel 一旦被 addChild 到某个视频面板下,
+            //    再 addChild 到另一个面板时会被"搬走"(同一个实体只能有一个父节点)。
+            //    所以"共用一条"在物理上不可能支持多视频共存。
+            //
+            //    这里按光团索引预声明,和 memory_window_$i / label_$i 是同一套做法:
+            //    窗口/贴片数量在编译期确定,内容是运行期按索引取。
+            MemoryListState.memories.forEachIndexed { i, _ ->
+                AttachmentPanel("video_control_$i") {
+                    // 按索引取当前对应的光团 id;光团被删/重排时也能对上
+                    val memId = MemoryListState.memories.getOrNull(i)?.id
+                    if (memId != null) {
+                        VideoControlPanel(memId)
+                    }
+                }
             }
             // 注:视频右上角的关闭按钮不再用贴片实现 ——
             // 贴片在这个位置怎么挂都渲染不出来(踩了 3 轮,详见 attachVideoCloseButton 的注释),
@@ -1325,22 +1407,13 @@ fun HomeStage() {
                 scene.attachLabel(i, panel)
             }
         }
-        // 视频控制面板
-        attachments.entity("video_control")?.let { panel ->
-            scene.videoControlPanel = panel
-            panel.enabled = false
+        // 视频控制条:按索引收集成一个"光团 id → 控制条实体"的映射
+        MemoryListState.memories.forEachIndexed { i, m ->
+            attachments.entity("video_control_$i")?.let { panel ->
+                scene.registerVideoControlPanel(m.id, panel)
+                panel.enabled = false
+            }
         }
-        // 给视频控制条加一个"点击接收器"。
-        //
-        // ⚠️ 为什么需要(用户反馈"视频暂停按钮点不动"):
-        //    控制条是 AttachmentPanel(贴片),贴片里的 Compose Button/Slider
-        //    **收不到空间射线的点击** —— 这是项目里反复出现的坑
-        //    (工具条、登录页、表单、我的页面全是这个原因)。
-        //
-        //    但用户明确要求「只修点不动,不改其他」,所以UI一点不动,
-        //    只在场景层加一个不可见的碰撞盒跟着控制条走,
-        //    由射线命中它之后手动去切 VideoState —— 视觉完全不变。
-        scene.attachVideoControlHitBox { e -> content.addEntity(e); Unit }
         // 竖向快捷面板已改为 WindowContainer(dock_window),这里不再挂贴片实体
         // 开场:HUD 面板 + 3D 特效 + 光团飞入
         intro.attach(
@@ -1368,12 +1441,23 @@ fun HomeStage() {
 // 注:曾有一个 VideoCloseGlyph() 贴片用来画视频关闭按钮的 ✕,
 // 但贴片挂到视频面板下后完全不渲染(踩了 3 轮),已改为纯 3D 几何体实现,
 // 见 LightClusterScene.attachVideoCloseButton()。
+/**
+ * 视频播放控制条。
+ *
+ * ⚠️ 必须带 memoryId(2026-12-11 改):
+ *    用户要求「每个视频都有独立的控制条,允许几个视频共存」。
+ *    原来是全局单例状态,只能控制"当前那一个视频";
+ *    现在每个视频面板下挂自己的一条控制条,各自读自己那份 [VideoPlaybackState]。
+ *
+ * 视觉部分一行没改 —— 宽度、颜色、圆角、按钮尺寸、字色全部保持原样。
+ */
 @Composable
-fun VideoControlPanel() {
-    val playing = VideoState.playing.value
-    val vol = VideoState.volume.value
-    val durMs = VideoState.durationMs.value
-    val posMs = VideoState.positionMs.value
+fun VideoControlPanel(memoryId: String) {
+    val state = VideoState.of(memoryId)
+    val playing = state.playing.value
+    val vol = state.volume.value
+    val durMs = state.durationMs.value
+    val posMs = state.positionMs.value
 
     Row(
         modifier = Modifier
@@ -1386,7 +1470,7 @@ fun VideoControlPanel() {
     ) {
         // ---- 播放 / 暂停 ----
         Button(
-            onClick = { VideoState.playing.value = !VideoState.playing.value },
+            onClick = { state.playing.value = !state.playing.value },
             modifier = Modifier.width(96.dp).height(48.dp),
         ) {
             Text(text = if (playing) "暂停" else "播放", fontSize = 16.sp, color = Color.White)
@@ -1409,12 +1493,12 @@ fun VideoControlPanel() {
                 value = (posMs.toFloat() / 1000f).coerceIn(0f, durMs.toFloat() / 1000f),
                 onValueChange = { sec ->
                     // 拖动中:只改 UI 预览,并标记正在拖动
-                    VideoState.isSeeking.value = true
-                    VideoState.positionMs.value = (sec * 1000f).toLong()
+                    state.isSeeking.value = true
+                    state.positionMs.value = (sec * 1000f).toLong()
                 },
                 onValueChangeFinished = {
                     // 松手才真正 seek
-                    VideoState.seekTargetMs.value = VideoState.positionMs.value
+                    state.seekTargetMs.value = state.positionMs.value
                 },
                 modifier = Modifier.weight(1f),
                 valueRange = 0f..(durMs.toFloat() / 1000f),
@@ -1440,7 +1524,7 @@ fun VideoControlPanel() {
         Spacer(modifier = Modifier.width(8.dp))
         Slider(
             value = vol,
-            onValueChange = { v -> VideoState.volume.value = v },
+            onValueChange = { v -> state.volume.value = v },
             modifier = Modifier.width(150.dp),
             valueRange = 0f..1f,
         )
@@ -2637,7 +2721,14 @@ internal class LightClusterScene {
     var appContext: android.content.Context? = null
     // 标签面板提供者(由 HomeStage 挂载 lambda 注入,用于新建光团补挂标签)
     var attachmentsProvider: ((String) -> Entity?)? = null
-    var videoControlPanel: Entity? = null
+    /**
+     * 光团 id → 该视频的控制条实体。
+     *
+     * ⚠️ 从"全局唯一一条"改成"每个视频一条"(2026-12-11,用户要求多视频共存)。
+     *    原来只有一个 videoControlPanel,addChild 会把它从旧视频面板搬走,
+     *    所以同时开两个视频时只有一个有控制条。
+     */
+    private val videoControlPanels = mutableMapOf<String, Entity>()
     // 每个视频面板右上角的关闭按钮实体(按光团 id 索引)
     private val videoCloseButtons = mutableMapOf<String, Entity>()
 
@@ -2646,11 +2737,24 @@ internal class LightClusterScene {
     // 否则会出现"窗口关了但照片还挂着、视频还在响",导致要点两次才能重新打开。
     var onWindowClosed: ((String) -> Unit)? = null
 
-    // 把视频控制面板挂到视频面板下方(作为子实体,跟随视频的朝向;不加独立 LookAt,避免错位)
-    fun attachVideoControlToPanel() {
-        val id = VideoState.activeId.value ?: return
-        val panel = videoPanels[id] ?: return
-        val control = videoControlPanel ?: return
+    /** 注册某个光团的视频控制条实体(由 HomeStage 在 attachments 里收集) */
+    fun registerVideoControlPanel(memoryId: String, panel: Entity) {
+        videoControlPanels[memoryId] = panel
+        panel.enabled = false
+    }
+
+    /**
+     * 把某个视频的控制条挂到它的视频面板下方。
+     *
+     * ⚠️ 从"全局唯一一条"改成"按 id 各一条"(2026-12-11):
+     *    用户要求「每个视频都有独立的控制条,允许几个视频共存」。
+     *
+     *    旧实现只有一个 videoControlPanel,addChild 会把它从旧视频面板搬走,
+     *    所以同时开两个视频时只有一个有控制条 —— 这正是用户看到的现象。
+     */
+    fun attachVideoControlToPanel(memoryId: String) {
+        val panel = videoPanels[memoryId] ?: return
+        val control = videoControlPanels[memoryId] ?: return
         if (control.getParent() != panel) {
             // 局部坐标:视频面板中心下方。
             // 控制条高度从 220dp 降到 96dp(改为横排),所以偏移量也要相应减小,
@@ -2661,136 +2765,124 @@ internal class LightClusterScene {
         control.enabled = true
     }
 
+    /** 收起某个视频的控制条(视频关闭时调用) */
+    fun hideVideoControl(memoryId: String) {
+        videoControlPanels[memoryId]?.enabled = false
+        videoControlWorldPos.remove(memoryId)
+    }
+
     /**
-     * 把控制条的**世界坐标**同步出来,供点击接收盒跟随。
+     * 把所有已显示的控制条的**世界坐标**刷新一遍,供点击接收盒跟随。
      *
-     * 控制条本身是 addChild 到视频面板的(局部坐标 0, -0.30, 0),
-     * 而点击接收盒是场景根下的独立实体 —— 需要世界坐标,
-     * 所以这里用视频面板的世界坐标 + 同样的下移量反推。
+     * 控制条是 addChild 到视频面板下的(位置是局部坐标 0, -0.30, 0),
+     * 而点击接收盒是场景根下的独立实体 —— 需要世界坐标。
      *
-     * 每帧调用一次(视频跟着观察者转动时,接收盒也要跟着走,
-     * 否则"看到的按钮位置"和"能点到的位置"会错开)。
+     * 每帧调用一次(视频跟着观察者转动时,接收盒也要跟着走)。
      */
     fun syncVideoControlPosition() {
-        val id = VideoState.activeId.value ?: return
-        val panel = videoPanels[id] ?: return
-        val control = videoControlPanel ?: return
-        val tp = panel.components[TransformComponent::class.java] ?: return
-        val p = tp.position
-        // 控制条挂在面板局部 (0, -0.30, 0)。面板本身有 LookAt,
-        // 但 y 方向的位移在观察者正对时近似等于世界 y 位移,
-        // 对"点按钮"这个用途精度足够。
-        videoControlWorldPos = Vector3(p.x, p.y - 0.30f, p.z)
-        if (!control.enabled) videoControlWorldPos = null
+        videoControlPanels.forEach { (id, control) ->
+            if (!control.enabled) {
+                videoControlWorldPos.remove(id)
+                return@forEach
+            }
+            val panel = videoPanels[id] ?: return@forEach
+            val tp = panel.components[TransformComponent::class.java] ?: return@forEach
+            val p = tp.position
+            videoControlWorldPos[id] = Vector3(p.x, p.y - 0.30f, p.z)
+        }
     }
 
-    /** 控制条的世界坐标(每帧由 syncVideoControlPosition 刷新,供点击盒使用) */
-    private var videoControlWorldPos: Vector3? = null
+    /** 各控制条的世界坐标(每帧由 syncVideoControlPosition 刷新,供点击盒使用) */
+    private val videoControlWorldPos = mutableMapOf<String, Vector3>()
 
-    // 获取当前视频播放器(供 HomeStage 同步播放/暂停/音量/seek)
-    fun currentVideoPlayer(): CypressMediaPlayer? {
-        val id = VideoState.activeId.value ?: return null
-        return videoPlayers[id]
-    }
+    /** 获取某个视频的播放器 */
+    fun playerOf(id: String): CypressMediaPlayer? = videoPlayers[id]
 
     // ---- 视频控制条的点击接收器 ----
 
-    /** 控制条的隐形碰撞盒(覆盖播放/暂停按钮区域) */
-    private var videoControlHitBox: Entity? = null
+    /** 各控制条的隐形碰撞盒:光团 id → 实体 */
+    private val videoControlHitBoxes = mutableMapOf<String, Entity>()
 
     /**
-     * 给视频控制条挂一个**不可见**的碰撞盒。
+     * 幂等地为每个视频准备点击接收盒。
      *
-     * ══════════════════════════════════════════════════════════════
-     * 解决的问题:用户反馈「视频暂停按钮点不动」。
-     *
-     * 根因:控制条是 AttachmentPanel,贴片里的 Compose Button 收不到空间射线点击
-     *      (项目里踩过 6 次的同一个坑)。
-     *
-     * 约束:**用户要求只修"点不动",不允许改任何 UI**。
-     *      所以不能把控制条换成 3D 实体、也不能加新按钮。
-     *
-     * 做法:在场景层加一个**不渲染**的实体(只有 Interaction + Collision,
-     *      没有 ModelComponent),位置和尺寸与"播放/暂停按钮"那块区域重合。
-     *      射线打到它时,由点击处理里手动切 VideoState.playing ——
-     *      控制条的视觉、布局、尺寸**一点没变**。
-     *
-     * 为什么只覆盖播放/暂停、不覆盖进度条:
-     *   进度条需要连续拖动,靠 3D 碰撞盒做不了(只能做"点哪跳哪")。
-     *   而用户的诉求是"暂停按钮点不动",先把这个解决;
-     *   进度条保持现状(它本来也只能显示,拖动无效)。
-     * ══════════════════════════════════════════════════════════════
-     *
-     * 尺寸换算(和 VideoControlPanel 的 dp 尺寸对齐):
-     *   控制条 1000dp × 96dp,内边距 20dp,播放按钮 96dp × 48dp 居左。
-     *   按世界单位近似(和 attachVideoControlToPanel 的 -0.30 同一套换算):
-     *     整条宽 ≈ 1.00m → 1dp ≈ 0.001m
-     *     播放按钮 ≈ 0.096m × 0.048m,中心在控制条左侧 0.20 + 0.048 ≈ 0.25m 处
-     *   碰撞盒给一点放大(0.14 × 0.10),保证射线容易打中。
+     * 每帧调用:只为"还没有盒子的视频"新建,已存在的跳过 ——
+     * 这样新建视频光团后不需要额外的回调,下一帧自动补上,
+     * 又不会重复创建。
      */
-    fun attachVideoControlHitBox(add: (Entity) -> Unit) {
-        if (videoControlHitBox != null) return
-        val box = Entity().apply {
-            setName("video_control_hitbox")
-            components.set(InteractableComponent())
-            components.set(
-                CollisionComponent(
-                    collisionShape = listOf(
-                        ShapeResource.createBox(Vector3(0.14f, 0.10f, 0.04f)),
-                    ),
-                    physicsMaterial = PhysicsMaterialResource(),
+    fun ensureVideoControlHitBoxes() {
+        val add = addEntity ?: return
+        videoControlPanels.keys.forEach { id ->
+            if (videoControlHitBoxes.containsKey(id)) return@forEach
+            val box = Entity().apply {
+                setName("video_control_hitbox_$id")
+                components.set(InteractableComponent())
+                components.set(
+                    CollisionComponent(
+                        collisionShape = listOf(
+                            ShapeResource.createBox(Vector3(0.14f, 0.10f, 0.04f)),
+                        ),
+                        physicsMaterial = PhysicsMaterialResource(),
+                    )
                 )
-            )
-            enabled = false
+                enabled = false
+            }
+            runCatching { add(box) }
+            videoControlHitBoxes[id] = box
+            android.util.Log.i("liuguang", "video control hitbox created for $id")
         }
-        runCatching { add(box) }
-        videoControlHitBox = box
-        android.util.Log.i("liuguang", "video control hitbox created")
     }
 
-    /** 命中的实体是否是视频控制条(含子实体,沿父链找) */
-    fun isVideoControlPanel(target: Entity): Boolean {
-        val box = videoControlHitBox ?: return false
+    /** 命中的实体是哪个视频的控制条接收盒(含子实体,沿父链找) */
+    fun videoControlOwnerOf(target: Entity): String? {
         var cur: Entity? = target
         while (cur != null) {
-            if (cur == box) return true
+            videoControlHitBoxes.entries.firstOrNull { it.value == cur }?.let {
+                return it.key
+            }
             cur = cur.getParent()
         }
-        return false
+        return null
     }
 
-    /** 测试专用:把控制条接收盒实体本身交出去,用于跑命中判定 */
-    fun videoControlHitBoxForTest(): Entity? = videoControlHitBox
+    /** 命中的实体是否是某个视频的控制条 */
+    fun isVideoControlPanel(target: Entity): Boolean = videoControlOwnerOf(target) != null
+
+    /** 测试专用:取第一个控制条接收盒(用于跑命中判定) */
+    fun videoControlHitBoxForTest(): Entity? =
+        videoControlHitBoxes.entries.firstOrNull { it.value.enabled }?.value
+            ?: videoControlHitBoxes.values.firstOrNull()
+
+    /** 刷新所有控制条接收盒的位置 */
+    fun syncVideoControlHitBox() {
+        videoControlHitBoxes.forEach { (id, box) ->
+            val control = videoControlPanels[id]
+            if (control == null || !control.enabled) {
+                if (box.enabled) box.enabled = false
+                return@forEach
+            }
+            val world = videoControlWorldPos[id] ?: return@forEach
+            val tb = box.components[TransformComponent::class.java] ?: return@forEach
+            // 播放按钮在控制条左侧:相对控制条中心 -0.25m
+            tb.setPosition(Vector3(world.x - 0.25f, world.y, world.z + 0.02f))
+            if (!box.enabled) box.enabled = true
+        }
+    }
 
     /**
-     * 控制条碰撞盒的位置 = 控制条**世界坐标** + 播放按钮的局部偏移。
+     * 切换**指定视频**的播放/暂停。
      *
-     * ⚠️ 这里必须用世界坐标而不是 `control.position`:
-     *    控制条是 addChild 到视频面板下的,它的 Transform.position 是**局部坐标**,
-     *    大致恒为 (0, -0.30, 0),直接拿来用会让碰撞盒永远待在原点附近,
-     *    射线根本打不到 —— 表现就是"按钮还是点不动"。
-     *
-     *    世界坐标由 syncVideoControlPosition() 每帧算好放在 videoControlWorldPos。
+     * ⚠️ 不再有"当前视频"的概念 —— 用户要求多视频共存,
+     *    所以每次操作都必须明确是哪个视频。
      */
-    fun syncVideoControlHitBox() {
-        val box = videoControlHitBox ?: return
-        val control = videoControlPanel ?: return
-        if (!control.enabled) {
-            if (box.enabled) box.enabled = false
-            return
-        }
-        val world = videoControlWorldPos ?: return
-        val tb = box.components[TransformComponent::class.java] ?: return
-        // 播放按钮在控制条左侧:控制条宽 1.0m,按钮中心距左边缘约 0.25m
-        // → 相对控制条中心 = -0.5 + 0.25 = -0.25
-        tb.setPosition(Vector3(world.x - 0.25f, world.y, world.z + 0.02f))
-        if (!box.enabled) box.enabled = true
-    }
-
-    // 切换当前视频的播放/暂停(统一走 VideoState,由 HomeStage 的 LaunchedEffect 同步到 player)
-    fun toggleVideoPlay() {
-        if (VideoState.activeId.value == null) return
-        VideoState.playing.value = !VideoState.playing.value
+    fun toggleVideoPlayById(memoryId: String) {
+        val st = VideoState.of(memoryId)
+        st.playing.value = !st.playing.value
+        VideoState.activeId.value = memoryId
+        android.util.Log.i(
+            "liuguang",
+            "toggle video $memoryId -> playing=${st.playing.value}",
+        )
     }
 
     // 背景碰撞体:承接"长按空白处"的射线(空白处没有实体,射线打空,手势不触发)
@@ -2975,6 +3067,12 @@ internal class LightClusterScene {
     // 判断目标是否是视频面板(或其子实体)
     fun isVideoPanel(target: Entity): Boolean = findVideoPanel(target) != null
 
+    /** 命中的视频面板属于哪个光团(点视频面板时用,只影响这一个视频) */
+    fun videoPanelOwnerId(target: Entity): String? {
+        val panel = findVideoPanel(target) ?: return null
+        return videoPanels.entries.firstOrNull { it.value == panel }?.key
+    }
+
     private fun findVideoPanel(target: Entity): Entity? {
         var cur: Entity? = target
         while (cur != null) {
@@ -3068,13 +3166,15 @@ internal class LightClusterScene {
         android.util.Log.i("liuguang", "close video by close button: $memoryId")
         val panel = videoPanels[memoryId]
         videoPlayers[memoryId]?.pause()
-        VideoState.playing.value = false
+        // 只停这一个视频自己的状态
+        VideoState.of(memoryId).playing.value = false
         panel?.enabled = false
         videoCloseButtons[memoryId]?.enabled = false
-        // 控制条与视频是两件东西,关视频就要一起收,否则会剩一条悬空的进度条
+        // 控制条与视频是两件东西,关视频就要一起收,否则会剩一条悬空的进度条。
+        // ⚠️ 只收**这一个**视频的控制条,不影响别的视频。
+        hideVideoControl(memoryId)
         if (VideoState.activeId.value == memoryId) {
             VideoState.activeId.value = null
-            videoControlPanel?.enabled = false
         }
     }
 
@@ -3480,11 +3580,12 @@ internal class LightClusterScene {
             player.registerCypressMediaPlayerCallback(object : CypressMediaPlayerCallback {
                 override fun onPrepared() {
                     videoPrepared[cluster.memory.id] = true
-                    VideoState.durationMs.value = player.getDuration()
+                    // 时长写进这个视频**自己**的状态
+                    VideoState.of(cluster.memory.id).durationMs.value = player.getDuration()
                     // 如果光团已打开,自动开始播放
                     if (MemoryState.openIds.value.contains(cluster.memory.id)) {
                         player.play()
-                        VideoState.playing.value = true
+                        VideoState.of(cluster.memory.id).playing.value = true
                     }
                 }
                 override fun onStarted() {}
@@ -3692,11 +3793,18 @@ internal class LightClusterScene {
     private fun setClusterOpen(cluster: LightCluster, open: Boolean) {
         val id = cluster.memory.id
         if (open) {
-            // 视频是全局单例(只有一套控制面板),先关掉上一个视频光团,否则两个视频会同时播放且无法暂停前一个
-            val prev = VideoState.activeId.value
-            if (prev != null && prev != id) {
-                clusters.firstOrNull { it.memory.id == prev }?.let { setClusterOpen(it, false) }
-            }
+            // ⚠️ 这里**不再**关掉其他正在播的视频(2026-12-11 按用户要求改)。
+            //
+            // 用户原话:
+            //   「不要就算光团有视频用户不关原来的视频就不关,
+            //     而且应该每个视频都有独立的控制条,允许几个视频共存」
+            //
+            // 旧代码在这里做了这件事,是造成两个现象的原因:
+            //   1. 打开任何光团都会杀掉正在播的视频(哪怕新光团根本没视频);
+            //   2. 控制条只有一个实例,被 addChild 搬走后旧视频就没控制条了。
+            //
+            // 现在每个视频有自己独立的状态([VideoPlaybackState])和独立控制条
+            // (videoControlPanels),可以同时播放、各自暂停、各自调音量。
             MemoryState.openIds.value = MemoryState.openIds.value + id
             cluster.setLit(true)
             // 照片显示
@@ -3707,16 +3815,16 @@ internal class LightClusterScene {
                 // 右上角关闭按钮跟随视频一起出现
                 videoCloseButtons[id]?.enabled = true
                 val p = videoPlayers[id]
-                // 设置视频控制状态
+                // 这个视频自己的状态(不再共用全局单例)
+                val st = VideoState.of(id)
                 VideoState.activeId.value = id
-                VideoState.durationMs.value = p?.getDuration() ?: 0L
-                VideoState.volume.value = 0.8f
-                // 挂视频控制面板
-                attachVideoControlToPanel()
+                st.durationMs.value = p?.getDuration() ?: 0L
+                // 挂**这个视频自己的**控制条
+                attachVideoControlToPanel(id)
                 if (p != null && videoPrepared[id] == true) {
                     try {
                         p.play()
-                        VideoState.playing.value = true
+                        st.playing.value = true
                     } catch (e: Exception) {
                         android.util.Log.e("liuguang", "video play failed: ${e.message}")
                     }
@@ -3735,9 +3843,14 @@ internal class LightClusterScene {
                 videoPanels[id]?.enabled = false
                 videoCloseButtons[id]?.enabled = false
                 videoPlayers[id]?.pause()
-                VideoState.activeId.value = null
-                VideoState.playing.value = false
-                videoControlPanel?.enabled = false
+                // ⚠️ 只清这个视频自己的状态和控制条,不影响别的视频
+                //    (旧代码无条件把全局 activeId 置 null 并藏掉唯一的控制条,
+                //     会连带把正在播的另一个视频的控制条也弄没)
+                VideoState.of(id).playing.value = false
+                hideVideoControl(id)
+                if (VideoState.activeId.value == id) {
+                    VideoState.activeId.value = null
+                }
             }
             // 音频停止
             AudioState.controllers[id]?.stop()
@@ -3880,7 +3993,10 @@ internal class LightClusterScene {
         videoPlayers.values.forEach { runCatching { it.close() } }
         videoPlayers.clear()
         videoPrepared.clear()
-        videoControlPanel = null
+        videoControlPanels.clear()
+        videoControlHitBoxes.clear()
+        videoControlWorldPos.clear()
+        VideoState.states.clear()
         // 断开所有外部回调,避免旧实例被引用
         addEntity = null
         attachmentsProvider = null
