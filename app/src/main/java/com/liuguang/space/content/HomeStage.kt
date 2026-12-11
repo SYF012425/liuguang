@@ -945,9 +945,22 @@ fun HomeStage() {
     // 记忆数量变化(新建光团)时,下一帧补挂新光团的命名标签
     LaunchedEffect(MemoryListState.memories.size) {
         delay(50L) // 等 attachments 重组出新面板
-        MemoryListState.memories.forEachIndexed { i, _ ->
+        MemoryListState.memories.forEachIndexed { i, m ->
             scene.attachmentsProvider?.invoke("label_$i")?.let { panel ->
                 scene.attachLabel(i, panel)
+            }
+            // ★ 控制条也要在这里补注册。
+            //
+            // 原来只补挂标签,漏了控制条 —— 新建的光团永远拿不到自己的控制条,
+            // 表现就是"第二个视频没有控制条"。
+            // attachments 是按 MemoryListState.memories 的索引声明的,
+            // 所以新光团出现后第 i 个 video_control_$i 才会存在,这里正好取到。
+            scene.attachmentsProvider?.invoke("video_control_$i")?.let { panel ->
+                scene.registerVideoControlPanel(m.id, panel)
+                // 如果这个光团的视频已经打开了,立刻把控制条挂上去
+                if (MemoryState.openIds.value.contains(m.id)) {
+                    scene.attachVideoControlToPanel(m.id)
+                }
             }
         }
     }
