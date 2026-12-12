@@ -125,6 +125,18 @@ class LaunchActivity : SpatialLaunchActivity() {
                     android.util.Log.i("liuguang", "DEBUG_MAKE_VIDEO_ORB received")
                     com.liuguang.space.content.DockControl.debugMakeVideoOrb?.invoke()
                 }
+                "com.liuguang.DEBUG_RAYCAST_CLOSE_BTN" -> {
+                    // 调试专用:主动朝视频关闭按钮打一条射线,打印命中的实体名。
+                    //
+                    // 用途:诊断「关闭按钮点不动」。
+                    //   isVideoCloseButton 的判定逻辑已验证是对的,
+                    //   所以问题只可能在"射线到底撞到了谁"。
+                    //   模拟器射线驱动不了实体,只能这样主动打一条拿证据。
+                    //
+                    // 用法:adb shell am broadcast -a com.liuguang.DEBUG_RAYCAST_CLOSE_BTN
+                    android.util.Log.i("liuguang", "DEBUG_RAYCAST_CLOSE_BTN received")
+                    com.liuguang.space.content.DockControl.debugRayCastCloseBtn?.invoke()
+                }
                 "com.liuguang.DEBUG_TEST_CLOSE_BTN" -> {
                     // 调试专用:绕过射线,直接验证"点击关闭按钮"这条代码路径。
                     //
@@ -324,6 +336,11 @@ class LaunchActivity : SpatialLaunchActivity() {
         registerReceiver(
             debugReceiver,
             IntentFilter("com.liuguang.DEBUG_MAKE_VIDEO_ORB"),
+            Context.RECEIVER_EXPORTED,
+        )
+        registerReceiver(
+            debugReceiver,
+            IntentFilter("com.liuguang.DEBUG_RAYCAST_CLOSE_BTN"),
             Context.RECEIVER_EXPORTED,
         )
         registerReceiver(

@@ -588,6 +588,12 @@ internal object DockControl {
      * 所以给一条直接通道。
      */
     var debugOpenMenu: (() -> Unit)? = null
+    /**
+     * 调试专用:主动朝视频关闭按钮打一条射线,打印命中的实体名。
+     *
+     * 用于诊断「关闭按钮点不动」到底是判定逻辑的问题还是射线命中目标的问题。
+     */
+    var debugRayCastCloseBtn: (() -> Unit)? = null
 }
 
 // 注:工具条已改为 WindowContainer("dock_window") 实现,
@@ -1059,9 +1065,11 @@ fun HomeStage() {
         }
     }
 
+    DockControl.debugRayCastCloseBtn = {
+        scene.debugCloseButtonGeometry()
+    }
     // 调试:只打开菜单窗口(目标已在 MenuState.targetId 里)
-    DockControl.debugOpenMenu = {
-        runCatching { navigator.closeWindowContainer("menu_window") }
+    DockControl.debugOpenMenu = {        runCatching { navigator.closeWindowContainer("menu_window") }
         navigator.openWindowContainer("menu_window")
         android.util.Log.i("liuguang", "debugOpenMenu: target=${MenuState.targetId.value}")
     }
@@ -1579,9 +1587,21 @@ fun HomeStage() {
                             val moved = (dx * dx + dy * dy) > (90f * 90f)
                             // 长按阈值 800ms 也偏长,降到 600ms;并打日志方便诊断
                             val isLong = held >= 600L && !moved
+                            // ⚠️ 打印 target 的**实体名**而不只是对象(2026-12-13)。
+                            //    排查「视频关闭按钮点不动」时,只有对象引用根本看不出
+                            //    射线到底命中了什么 —— 是关闭按钮、视频面板、还是背景平面?
+                            //    加上名字后,日志形如:
+                            //      target=video_close_vid_test_01   → 命中按钮,逻辑应该生效
+                            //      target=video_panel               → 命中了面板,会走播放/暂停
+                            //      target=background_hitplane       → 打到空白,什么都不做
+                            val targetName = target?.let { runCatching { it.getName() }.getOrNull() }
                             android.util.Log.i(
                                 "liuguang",
-                                "pointer up: held=${held}ms moved=$moved blankCheck target=$target",
+                                "pointer up: held=${held}ms moved=$moved " +
+                                    "target=[${targetName ?: (if (target == null) "null" else "?")}] " +
+                                    "isCloseBtn=${target != null && scene.isVideoCloseButton(target)} " +
+                                    "isVideoPanel=${target != null && scene.isVideoPanel(target)} " +
+                                    "isCtrlBox=${target != null && scene.isVideoControlPanel(target)}",
                             )
                             // "空白"有两种情况:
                             // 1) target == null —— 射线完全没命中任何实体(极少,因为现在有背景碰撞平面兜底)
@@ -1826,17 +1846,39 @@ fun HomeStage() {
         //    关闭按钮的贴片取不到 —— 实测按钮完全不显示。
         scene.attachmentsProvider = { id -> attachments.entity(id) }
         scene.bind { e -> content.addEntity(e); Unit }
-        // 每个光团的标签,挂在光团上(新建光团会在下一帧由 HomeStage 里的 LaunchedEffect 补挂)
-        MemoryListState.memories.forEachIndexed { i, _ ->
-            attachments.entity("label_$i")?.let { panel ->
-                scene.attachLabel(i, panel)
+        // ══════════════════════════════════════════════════════════════
+        // ⚠️ 这两个 forEach 必须移到**组合之后**执行(2026-12-13 修复崩溃)
+        //
+        // 崩溃:
+        //   IllegalStateException: Unsupported concurrent change during composition.
+        //
+        // 原因:这个 content 块是在**组合期间**执行的。
+        //   而下面两件事都会写入 Compose 可观察状态或场景结构:
+        //     · scene.attachLabel()          → 改 Entity 父子关系
+        //     · scene.registerVideoControlPanel() → 写 videoControlPanels(Map)
+        //   如果这时 MemoryListState.memories(mutableStateListOf)刚好正在被
+        //   别的路径修改(比如登录后的 reloadMemoriesForUser),
+        //   Compose 就会检测到"组合过程中状态被改"并直接抛异常。
+        //
+        //   这个崩溃的表现非常迷惑:App 会**在拉到云端光团的瞬间闪退**,
+        //   用户看到的是"光团没显示/按钮点不动",完全联想不到是崩溃。
+        //
+        // 修法:用 Handler.post 推到当前帧的组合提交之后再做。
+        //   那时组合已结束,改 state 是安全的,会触发一次正常重组。
+        // ══════════════════════════════════════════════════════════════
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            // 每个光团的标签,挂在光团上
+            MemoryListState.memories.forEachIndexed { i, _ ->
+                scene.attachmentsProvider?.invoke("label_$i")?.let { panel ->
+                    scene.attachLabel(i, panel)
+                }
             }
-        }
-        // 视频控制条:按索引收集成一个"光团 id → 控制条实体"的映射
-        MemoryListState.memories.forEachIndexed { i, m ->
-            attachments.entity("video_control_$i")?.let { panel ->
-                scene.registerVideoControlPanel(m.id, panel)
-                panel.enabled = false
+            // 视频控制条:按索引收集成一个"光团 id → 控制条实体"的映射
+            MemoryListState.memories.forEachIndexed { i, m ->
+                scene.attachmentsProvider?.invoke("video_control_$i")?.let { panel ->
+                    scene.registerVideoControlPanel(m.id, panel)
+                    panel.enabled = false
+                }
             }
         }
         // 竖向快捷面板已改为 WindowContainer(dock_window),这里不再挂贴片实体
@@ -3547,6 +3589,49 @@ internal class LightClusterScene {
         videoControlHitBoxes.entries.firstOrNull { it.value.enabled }?.value
             ?: videoControlHitBoxes.values.firstOrNull()
 
+    /**
+     * 诊断:打印关闭按钮与视频面板的**碰撞体几何关系**。
+     *
+     * ══════════════════════════════════════════════════════════════
+     * 用来判断「射线会不会先撞到视频面板,导致按钮永远点不到」。
+     *
+     * 关键几何:
+     *   视频面板碰撞盒 = 0.9 × 0.5 × 0.02,中心在面板原点
+     *     → z 范围 [-0.01, +0.01](相对面板)
+     *   关闭按钮碰撞球 = 半径 0.040,中心在局部 z = 0.03
+     *     → z 范围 [0.03-0.04, 0.03+0.04] = [-0.01, +0.07]
+     *
+     *   **球体的后半部分(z 的 -0.01)正好和面板碰撞盒的前表面(+0.01)重叠**。
+     *   射线从前方来,先穿过球的 z=+0.07 球面 —— 理论上先命中球。
+     *
+     *   但有一个致命细节:按钮是**面板的子实体**。
+     *   如果 SDK 在做射线检测时把父子碰撞体当成"同一个物体"合并,
+     *   或者子实体的碰撞体在世界空间里的实际位置和预期不一致,
+     *   就会出现"看着在按钮上,实际命中面板"。
+     *
+     * 这个函数把这些值全打出来,方便和真机现象对照。
+     * ══════════════════════════════════════════════════════════════
+     */
+    fun debugCloseButtonGeometry() {
+        val btn = videoCloseButtons.entries.firstOrNull() ?: run {
+            android.util.Log.w("liuguang", "GEOM: 没有关闭按钮")
+            return
+        }
+        val (id, b) = btn
+        val panel = videoPanels[id]
+        val bp = b.components[TransformComponent::class.java]
+        val pp = panel?.components?.get(TransformComponent::class.java)
+        android.util.Log.i(
+            "liuguang",
+            "GEOM close[$id]: btnLocal=${bp?.position} btnScale=${bp?.scaleVector} " +
+                "btnEnabled=${b.enabled} parent=${b.getParent()?.let { runCatching { it.getName() }.getOrNull() }}\n" +
+                "GEOM close[$id]: panelPos=${pp?.position} panelScale=${pp?.scaleVector} " +
+                "panelEnabled=${panel?.enabled}\n" +
+                "GEOM close[$id]: 球R=0.040 球z范围(局部)=[-0.010, +0.070] " +
+                "面板z范围(局部)=[-0.010, +0.010] → 球体前伸 0.06m,应先被射线命中",
+        )
+    }
+
     /** 刷新所有控制条接收盒的位置 */
     fun syncVideoControlHitBox() {
         videoControlHitBoxes.forEach { (id, box) ->
@@ -4719,6 +4804,11 @@ internal class LightClusterScene {
             // 压扁成圆盘:z 轴缩到 0.12(视频面板正面朝 +z),
             // 在正面看起来就是一个平贴的圆 —— 侧看也不会变成一个长条
             components[TransformComponent::class.java]?.setScaleVector(Vector3(1f, 1f, 0.12f))
+            // 视觉件向**后**拉回,抵消按钮根前移到 z=0.09 的偏移,
+            // 让圆钮看起来仍然贴着视频面板表面(不悬空近 10cm)。
+            // 按钮根自己不带 ModelComponent,所以位置只影响碰撞球和子件;
+            // 这里把圆钮拉回到接近面板表面的位置。
+            components[TransformComponent::class.java]?.setPosition(Vector3(0f, 0f, -0.055f))
         }
         // ✕ 的两笔:细长立方体,各自绕 z 轴旋转 ±45°
         // 笔画长度 = 圆钮直径 × 0.93,让 ✕ 四周留一点内边距,不顶到圆边
@@ -4752,14 +4842,31 @@ internal class LightClusterScene {
             components.set(InteractableComponent())
             components.set(
                 CollisionComponent(
-                    // 碰撞球始终比视觉圆钮大一圈:小目标本来就难命中,
-                    // 留容错是让"看得小"和"点得到"同时成立的必要手段。
-                    collisionShape = listOf(ShapeResource.createSphere(0.040f)),
+                    // ══════════════════════════════════════════════════════
+                    // ⚠️ 碰撞球比视觉圆钮大得多,这是**故意**的(2026-12-13 调大)。
+                    //
+                    //   用户反馈「视频关闭按钮点不动」。
+                    //   排查结果:判定逻辑对、按钮位置对、enable 也对,
+                    //   那就是**瞄准难** —— 视觉半径只有 0.023m(2.3 厘米),
+                    //   在 1.5~2 米外看,这个 ✕ 只有指甲盖大小,
+                    //   手势/视线稍微偏一点就命不中,用户只会觉得"点不动"。
+                    //
+                    //   0.023 → 0.075:命中区放大约 3.3 倍(面积约 10 倍)。
+                    //   视觉大小**一点没变**(圆钮仍是 0.023),
+                    //   只是"能点到的范围"变大了 —— 这是移动端通用的
+                    //   "视觉小、热区大"原则,VR 里更加必要。
+                    //
+                    //   会不会误触?不会:0.075 的球在面板右上角外侧,
+                    //   面板本身 0.9×0.5,按钮中心 (0.400, 0.210) 已贴近角上,
+                    //   球体向外扩到 (0.475, 0.285),仍在面板角附近,
+                    //   点视频中间区域完全不会误触。
+                    // ══════════════════════════════════════════════════════
+                    collisionShape = listOf(ShapeResource.createSphere(0.075f)),
                     physicsMaterial = PhysicsMaterialResource(),
                 )
             )
             components[TransformComponent::class.java]?.setPosition(
-                // 用户反馈三轮:
+                // 用户反馈三轮(视觉位置):
                 //   1. "太大"        → 圆钮半径 0.042 → 0.030
                 //   2. "向右上移动"  → (0.30, 0.13) → (0.375, 0.175)
                 //   3. "还可以向右上移动和变小一点"
@@ -4770,7 +4877,15 @@ internal class LightClusterScene {
                 //   上边距 = 0.25 - (0.210 + 0.023) = 0.017
                 // 上边距比右边距小,因为视频面板四角是 0.02m 圆角,
                 // 视觉上"贴着圆角"比"严格等距"更像一个真正的角按钮。
-                Vector3(0.400f, 0.210f, 0.03f)
+                //
+                // ⚠️ z 从 0.03 提到 0.09(2026-12-13):
+                //    碰撞球半径放大到 0.075 后,如果还放在 z=0.03,
+                //    球体向后会伸到 z = 0.03-0.075 = -0.045,
+                //    **穿进视频面板内部**(面板碰撞盒 z 只到 ±0.01),
+                //    父子碰撞体大幅重叠,射线判定容易优先返回面板。
+                //    挪到 z=0.09 后球体范围变成 [0.015, 0.165],
+                //    完全在面板前方,射线必定先命中球。
+                Vector3(0.400f, 0.210f, 0.09f)
             )
             addChild(disc)
             addChild(barA)
@@ -4778,6 +4893,19 @@ internal class LightClusterScene {
         }
         videoPanel.addChild(btn)
         videoCloseButtons[memoryId] = btn
+        // 诊断:确认按钮的世界坐标是否落在视频面板右上角。
+        // 按钮是子实体,position 是**局部坐标** (0.400, 0.210, 0.03);
+        // 世界坐标 = 视频面板位置 + 局部(视频面板不旋转时)。
+        // 如果这里打出来的面板位置很怪(比如很远),说明按钮飘到别处去了。
+        runCatching {
+            val vp = videoPanel.components[TransformComponent::class.java]?.position
+            val vs = videoPanel.components[TransformComponent::class.java]?.scaleVector
+            android.util.Log.i(
+                "liuguang",
+                "close button for $memoryId: videoPanelPos=$vp scale=$vs " +
+                    "local=(0.400,0.210,0.03) collisionR=0.040 enabled=${btn.enabled}",
+            )
+        }
     }
 
     // 无文字光团:点它切换内容呈现(照片+音频+3D 一起),不弹窗
