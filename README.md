@@ -4,44 +4,109 @@
 
 「留光」是一款 **PICO 空间应用(PICO Spatial SDK 6.3.4 / Kotlin)**:你在真实空间的任意位置放下一枚发光的"光团"锚点,把那一刻的**文字、照片、视频、声音、3D 场景**封存进去。路过的人走到这里点开它,就能沉浸式地"走进你的生活瞬间"——看到你看到的、听到你听到的、读到你留下的那句话。
 
+---
+
 ## 核心体验
 
-- **留下光团**——在空间里放下一枚磨砂光团,写下标题、想留的话、给它起个名字,可附照片、视频、环境声、3D 场景。
-- **撞见记忆**——走到光团前点开,文字、照片、视频、声音一起重现那一刻。
-- **自由布置**——光团、照片、视频都可拖动;照片与视频始终正面朝你;双指可缩放;3D 模型可拖动缩放、点一下关闭。
-- **后台声音**——音频独立于窗口播放,像"放着歌去看别的光团"。
-- **管理光团**——长按弹出菜单,可**重命名 / 修改 / 删除**。
-- **隐私优先**——账号登录后才能进入空间,光团归属于你,重启不丢。
+- **留下光团** —— 在空间里放下一枚磨砂光团,写下标题、想留的话、给它起个名字,可附照片、视频、环境声、3D 场景。
+- **撞见记忆** —— 走到光团前点开,文字、照片、视频、声音一起重现那一刻。
+- **看见是谁留下的** —— 光团内容窗口显示**主人**和**时间**,点头像可以进入**主人主页**,看到 Ta 公开过的所有光团。
+- **跨设备分享** —— 设为「公开」的光团上传云端,别人在附近就能看到并点开。
+- **自由布置** —— 光团、照片、视频都可拖动;照片与视频始终正面朝你;双指可缩放;3D 模型可拖动缩放、点一下关闭。
+- **多窗口共存** —— 每个光团独立文字窗口 + 独立音频窗口,可同时打开多个互不干扰。
+- **后台声音** —— 音频独立于窗口播放,像"放着歌去看别的光团"。
+- **管理光团** —— 长按弹出菜单,可**重命名 / 修改 / 删除**;「我的」页里可直接管理全部。
+- **隐私优先** —— 账号登录后才能进入空间;私密光团**永不上传**。
+
+---
+
+## 隐私设计(核心)
+
+这是「留光」的立身之本,不是一个可选项。
+
+### 数据边界
+
+| 数据 | 位置 |
+|---|---|
+| 私密光团 | **只在设备本地** —— 服务端表结构里连字段都没有 |
+| 公开光团 | 云端(只有用户主动勾选「公开」的才上传) |
+| 账号密码 | 云端(PBKDF2-SHA256,20 万次迭代,每账号独立盐) |
+
+> 「私密光团不会上传」这件事**从架构上就成立**,而不是靠一句承诺 ——
+> 服务端根本没有存私密内容的列。
+
+### 三条强制规则
+
+| 身份 | 自己的光团 | 别人的光团 | 未登录 |
+|---|---|---|---|
+| 看 | ✓ | ✓(仅公开的) | ✗ |
+| 改内容 / 改名 | ✓ | ✗ | ✗ |
+| 改可见性 | ✓ | ✗ | ✗ |
+| 删 | ✓ | ✗ | ✗ |
+
+**实现上做了三层防护**,不只是把按钮藏起来:
+
+1. **唯一判据** —— `Memory.isMine()`,按 `owner`(用户名)判断,不依赖 UI 状态
+2. **UI 分形态** —— 别人的光团菜单里根本没有任何操作按钮
+3. **动作层强校验** —— `updateMemory` / `renameMemory` / `deleteMemory` / `toggleMemoryPublic` 四个底层函数各有一道闸门,不满足直接拒绝并打警告
+
+> 为什么第 3 层必要:别人的光团被设为「公开」后,`toggleMemoryPublic`
+> 会立刻调 `shareMemory` 把它上传、或 `unshareMemory` 把它下线 ——
+> 用 cs 的 token 操作 test 的数据,等于篡改对方的记忆。
+
+---
 
 ## 交互设计
 
+### 支持手柄和手势(两种都行)
+
+| 交互方式 | 说明 |
+|---|---|
+| **Poke** | 手指直接戳 |
+| **DirectPinch** | 拇指食指捏合 |
+| **GazePinch** | 视线瞄准 + 捏合 |
+| **RayBasedPinch** | 手柄射线 + 扳机 |
+
+> 代码用 `detectSpatialPointerEvent` + `TargetEntity.any()`,
+> **自动接收全部四种输入源**,不需要为手势单独开启。
+> 但 PICO 系统里手部和手柄是两种模式,需要在系统设置里启用「手势交互」。
+
+### 常用操作
+
 | 操作 | 效果 |
 |---|---|
-| **长按空白处** | 唤出竖向胶囊工具条(新建 / 设置),浮现在手指所点位置,可拖动调整 |
-| **点光团** | 有文字弹出文字窗口;有音频弹出音频窗口(**两个独立窗口并排**);有视频开始播放;有照片显示照片 |
-| **长按光团** | 弹出菜单:重命名 / 删除 / 修改 |
-| **点视频面板** | 播放 / 暂停;面板下方的进度条与音量条可精确拖动 |
+| **长按空白处** | 唤出竖向胶囊工具条(新建 / 设置 / 我的) |
+| **点光团** | 有文字弹内容窗口;有音频弹音频窗口;有视频开始播放;有照片显示照片 |
+| **长按光团** | 弹出菜单:重命名 / 删除 / 修改(仅自己的光团) |
+| **点主人头像** | 进入主人主页,看 Ta 公开的光团 |
+| **点视频面板** | 播放 / 暂停;面板下方进度条与音量条 |
 | **拖动照片 / 视频 / 光团 / 3D 模型** | 自由改变位置 |
 | **双指捏合** | 缩放照片 / 视频 / 3D 模型 |
+
+---
 
 ## 技术实现
 
 | 项 | 值 |
 |---|---|
-| 平台 | PICO OS 6 · Spatial(Full Space / Stage 容器) |
+| 平台 | PICO OS 6 · Spatial(Stage 容器) |
 | 语言 | Kotlin + Jetpack Compose |
 | SDK | PICO Spatial SDK **6.3.4** |
-| 构建 | Android Gradle Plugin 8.13 / Gradle 8.13 / JDK 21 |
-| 空间交互 | `detectSpatialPointerEvent`(点击与自研长按) / `detectSpatialDragGesture` / `detectSpatialScaleGesture` |
-| 多窗口 | `WindowContainer`,每个光团独立文字窗口 + 独立音频窗口 |
-| 本地存储 | `SharedPreferences` + JSON(账号信息、光团列表,重启可恢复) |
+| 构建 | AGP 8.13 / Gradle 8.13 / JDK 21 |
+| 空间交互 | `detectSpatialPointerEvent` / `detectSpatialDragGesture` / `detectSpatialScaleGesture` |
+| 多窗口 | `WindowContainer` —— 每个光团独立文字窗口 + 独立音频窗口 |
+| 本地存储 | `SharedPreferences` + JSON(**按用户名隔离存档**) |
+| 云端 | 自建 Python + SQLite 服务(`server/`) |
 
-### 关键技术点
+### 架构要点
 
-- **视频播放**——SDK 6.3.4 的 `VideoMaterial` 在 Kotlin metadata 中被标记为 `internal`,直接用 Kotlin 无法调用。项目通过反射绕过了这层限制,完整方案见下方"踩坑记录"。
-- **照片/视频始终面向用户**——使用 SDK 内置 `LookAtComponent().setViewerAsTarget()`,而非手写 HMD 朝向计算。
-- **开场动画(LINK START)**——黑幕球体 + 光之隧道速度线 + HUD 逐行点亮 + 光团飞入 + 程序合成音效,全部由代码生成,无外部视频素材。
-- **空间射线兜底**——`detectSpatialPointerEvent` 只在射线命中实体时回调,空白处会打空导致收不到事件。项目在场景中放置了不可见的碰撞平面承接射线,保证"长按空白处"始终可用。
+- **开场动画(LINK START)** —— 黑幕球体 + 光之隧道速度线 + HUD 逐行点亮 + 光团飞入 + 程序合成音效,**全部代码生成,无外部视频素材**。
+- **光团可见性的唯一出口** —— `setClustersVisible()`,必须同时满足「已登录 && 已确认进入场景」。任何一个条件不满足就隐藏,调用方传 `true` 也绕不过去。
+- **光团创建的唯一入口** —— `spawnCluster(pos, mem)`,统一负责注入可见性回调 + 初始隐藏 + 挂载素材。四个调用点都只做 `add` + 入列。
+- **账号隔离** —— 存档按 `memories_json_<用户名>` 分 key,换账号读的是另一份,不会串号。
+- **空间射线兜底** —— `detectSpatialPointerEvent` 只在射线命中实体时回调,空白处会打空。场景里放了一块不可见碰撞平面承接射线,保证「长按空白处」始终可用。
+
+---
 
 ## 运行
 
@@ -55,11 +120,42 @@ pico-cli emulator start --avd Pico_Emulator_6_3 --watch
 ./gradlew assembleDebug
 
 # 3. 安装并启动
-pico-cli app install app/build/outputs/apk/debug/app-debug.apk --replace
-pico-cli app launch com.liuguang.space
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb shell am start -n com.liuguang.space/.platform.LaunchActivity
 ```
 
-> **注意**:本项目使用 Stage(全空间)容器,运行时独占整个空间,其他应用会退到后台。这是 PICO OS 6 Full Space 的设计机制——Stage 用于无边界的沉浸式场景,而 WindowContainer 才支持多应用共存。
+> **注意**:本项目使用 Stage(全空间)容器,运行时独占整个空间,其他应用会退到后台。
+> 这是 PICO OS 6 Full Space 的设计机制 —— Stage 用于无边界沉浸式场景,
+> 而 `WindowContainer` 才支持多应用共存。
+
+### 演示账号
+
+| 账号 | 密码 |
+|---|---|
+| `cs` | `123456` |
+| `test` | `123456` |
+
+登录页有「点击填入」按钮,不用手打。
+
+### 云端服务
+
+`server/liuguang_server.py` —— Python 标准库 + SQLite,无第三方依赖。
+
+```bash
+# 部署(可参考 server/liuguang.service)
+python3 liuguang_server.py
+
+# 接口
+/api/health  /api/register  /api/login  /api/logout  /api/whoami
+/api/share   /api/unshare   /api/nearby /api/stats  /api/debug/dump
+```
+
+> ⚠️ **明文 HTTP 是赛期内的明确取舍**:服务器在境内,域名需 ICP 备案才能走 443,
+> 备案要 1-3 周来不及。因此走 `http://IP:8080`,并在 `network_security_config.xml`
+> 里**精确放行这一个 IP**(`base-config` 仍禁止明文)。
+> 正式上线必须换 HTTPS —— 这不是"没做好",是时间压力下的取舍。
+
+---
 
 ## 目录结构
 
@@ -68,42 +164,91 @@ app/src/main/java/com/liuguang/space/
 ├── Main.kt                      # 应用入口:Stage + 全部 WindowContainer 声明
 ├── content/
 │   ├── HomeStage.kt             # 核心场景:光团、手势、窗口联动、照片/视频/音频/3D
-│   ├── Intro.kt                 # 开场动画 LINK START + HUD + 设置窗口
-│   ├── Auth.kt                  # 账号存储与登录状态
+│   ├── Intro.kt                 # 开场动画 LINK START + HUD + 设置 + 「我的」页
+│   ├── Auth.kt                  # 账号状态与内置账号
 │   ├── AuthUi.kt                # 登录 / 注册界面(单窗口内切换)
-│   └── MemoryStore.kt           # 光团本地持久化
-└── platform/                    # Application + LaunchActivity(含调试广播入口)
+│   ├── CloudApi.kt              # 云端接口(注册/登录/分享/拉取)
+│   ├── MemoryStore.kt           # 光团本地持久化(按用户名隔离)
+│   ├── OwnerProfile.kt          # 光团主人主页
+│   └── PerfSwitches.kt          # 性能调试开关
+└── platform/                    # Application + LaunchActivity(含调试广播)
+
+server/
+├── liuguang_server.py           # 云端服务(Python + SQLite)
+└── liuguang.service             # systemd 配置
 
 app/src/main/assets/             # 演示素材:照片、音频、视频、glb 模型
 ```
 
+---
+
 ## 调试入口
 
-应用内置了几个调试广播,便于在模拟器上验证(模拟器的 `input tap` 无法驱动空间射线交互):
+应用内置了一批调试广播,便于在模拟器上验证
+(模拟器的 `input tap` 无法驱动空间射线交互,这是官方限制):
 
 ```bash
-adb shell am broadcast -a com.liuguang.DEBUG_LOGIN     # 跳过开场,直接弹登录窗口
-adb shell am broadcast -a com.liuguang.DEBUG_ENTER     # 模拟已登录,直接进主场景
-adb shell am broadcast -a com.liuguang.DEBUG_DOCK      # 唤出竖向工具条
-adb shell am broadcast -a com.liuguang.DEBUG_CONFIRM   # 收掉开场
+# 流程
+adb shell am broadcast -a com.liuguang.DEBUG_CONFIRM         # 跳过开场直接进场景
+adb shell am broadcast -a com.liuguang.DEBUG_LOGIN           # 打开登录窗口
+adb shell am broadcast -a com.liuguang.DEBUG_LOGIN_SUCCESS   # 模拟登录成功
+adb shell am broadcast -a com.liuguang.DEBUG_MINIMIZE_AUTH   # 最小化登录窗口
+adb shell am broadcast -a com.liuguang.DEBUG_CLOSE_AUTH      # 关闭登录窗口
+
+# 内容
+adb shell am broadcast -a com.liuguang.DEBUG_CREATE_MEMORY    # 建测试光团
+adb shell am broadcast -a com.liuguang.DEBUG_MAKE_PUBLIC_ORB  # 建公开光团并上传
+adb shell am broadcast -a com.liuguang.DEBUG_MAKE_VIDEO_ORB   # 建带视频的光团
+adb shell am broadcast -a com.liuguang.DEBUG_OPEN_MEMORY_WINDOW --ei index 0
+
+# 验证
+adb shell am broadcast -a com.liuguang.DEBUG_TRY_HACK_OTHER_ORB  # 越权测试(应全被拒)
+adb shell am broadcast -a com.liuguang.DEBUG_MENU_OTHER_ORB      # 别人的光团菜单(只读)
+adb shell am broadcast -a com.liuguang.DEBUG_RAYCAST_CLOSE_BTN   # 关闭按钮几何诊断
 ```
+
+---
 
 ## 踩坑记录(对二次开发有价值)
 
-以下问题都已在代码中以注释形式标注:
+以下问题都已在代码中以注释形式详细标注。
 
-1. **`VideoMaterial` 需反射创建** —— 构造器在字节码中是 public,但 Kotlin 元数据标记为 internal。必须用 `VideoMaterial(BlendingMode)` 构造器(无参构造会得到空指针资源),并对结果调用 `toGlobal()`,否则报 "closed VideoMaterial"。
-2. **视频数据源必须用 `AssetFileDescriptor`** —— `CypressMediaPlayer.setDataSource(String)` 不支持 `asset://` 协议,会返回 `ERROR_IO`。
-3. **视频必须 `prepareAsync()`** —— 同步 `prepare()` 会得到 `state 0 is invalid`。
-4. **`TextureResource.load` 会自动加 `asset://` 前缀** —— 不要再手动加,否则路径变成 `asset://asset://...` 报 `NO_ENTRY`。而 `AudioResource.load` 的 URL **需要**手动加 `asset://`。
-5. **大图必须压缩** —— 13.7MB 的原图会在主线程解码导致卡死,应压缩到 ~1024px / ~180KB。
-6. **`AttachmentPanel` 不能挂 `CollisionComponent`** —— 挂上后整个面板不再渲染。
-7. **长按判定要用指针 2D 坐标** —— 用 `position3D` 会因 billboard 旋转导致命中点漂移,把"按住不动"误判为拖动。
-8. **`detectSpatialPointerEvent` 需要射线命中实体才回调** —— 空白处需要用隐形碰撞平面兜底。
+### 空间交互
+
+1. **`AttachmentPanel` 里的 Compose 控件收不到空间射线点击** —— 这个坑在本项目中踩了 **7 次以上**。任何需要点击的东西都不能放在贴片里,必须用 3D 几何体 + 隐形碰撞盒。
+2. **`detectSpatialPointerEvent` 需要射线命中实体才回调** —— 空白处射线打空,事件根本不会产生。必须放隐形碰撞平面兜底。
+3. **长按判定要用指针 2D 坐标** —— 用 `position3D` 会因 billboard 旋转导致命中点漂移,把"按住不动"误判为拖动。
+4. **`AttachmentPanel` 不能挂 `CollisionComponent`** —— 挂上后整个面板不再渲染。
+5. **子实体的 `enabled` 是独立的** —— 改父节点不会自动带上子节点。只关根实体会出现"光团没了、名字还飘在空中"。
+6. **`WindowContainer` 的「关闭」和「最小化」是两种行为** —— 关闭会销毁 Compose 组合(走 `onDispose`),最小化只是离场。而且**两个可见性 API(`isOnstage` / `isSighted`)检测不到最小化**。
+7. **`windowConstraints` 的 `minHeight` 不生效** —— 实测画布高度恒为 560dp,改 300/420/520/700 都一样。宽度生效。
+
+### 资源加载
+
+8. **`TextureResource.load` 会自动加 `asset://` 前缀** —— 不要手动加,否则变成 `asset://asset://...` 报 `NO_ENTRY`。而 `AudioResource.load` 的 URL **需要**手动加。
+9. **视频数据源必须用 `AssetFileDescriptor`** —— `CypressMediaPlayer.setDataSource(String)` 不支持 `asset://`,会返回 `ERROR_IO`。
+10. **视频必须 `prepareAsync()`** —— 同步 `prepare()` 会得到 `state 0 is invalid`。
+11. **`VideoMaterial` 需反射创建** —— 构造器在字节码中 public,但 Kotlin metadata 标记为 internal;且需 `toGlobal()`,否则报 "closed VideoMaterial"。
+12. **大图必须压缩** —— 13.7MB 原图会在主线程解码导致卡死,应压到 ~1024px / ~180KB。
+
+### Compose
+
+13. 🔴 **`IllegalStateException: Unsupported concurrent change during composition`** —— 本项目为此崩过两次。**在组合期间(尤其 `SpatialView` 的 content/attachments 块里)修改 `mutableStateListOf` 或场景结构,会直接抛异常。** 必须用 `Handler.post` 推迟到组合之外。
+14. **崩溃后所有点击都没反应** —— 进程死掉后看起来完全像"按钮点不动"。排查时**先查 `pidof` 和 `FATAL EXCEPTION`**,不要先看 UI 代码。
+
+### 其他
+
+15. **浅色磨砂底上的文字必须用深色** —— `backgroundMaterial` 的乳白底(明度 ~92%)上放白字几乎看不见。这个坑在本项目踩了 7 次,统一用 `#1F2A33`。
+16. **`adb install -r` 签名不一致时会失败** —— 但错误信息很像普通警告,容易忽略。换签名后必须**先 uninstall**。
+17. ⚠️ **`pico-cli` 必须 dot-source `pico-env.ps1`** —— 直接用 `npm-global` 里的 shim 会拉到带 Low 完整性标签的 node,子进程写 `%TEMP%` 被拒,模拟器起不来。
+
+---
 
 ## 素材说明
 
-原型阶段的照片、音频、视频、3D 模型为演示素材。真实"记录生活"由用户在空间里创建光团并添加内容——目前的素材选择器支持在预置素材间循环切换,接入系统文件选择器后可支持任意照片。
+原型阶段的照片、音频、视频、3D 模型为演示素材。真实"记录生活"由用户在空间里创建光团并添加内容 —— 目前的素材选择器支持在预置素材间循环切换,接入系统文件选择器后可支持任意照片。
+
+---
 
 ## 关于本项目
 
@@ -111,4 +256,15 @@ adb shell am broadcast -a com.liuguang.DEBUG_CONFIRM   # 收掉开场
 
 团队:**浮游城开发组**
 
-作品围绕"记录美好生活、分享体验"——把空间变成一本可以走进去的生活日记。照片和视频记录了画面,却丢掉了**地点、氛围和当时的情绪**;「留光」想做的,是把美好瞬间留在它真实发生的地方。
+作品围绕"记录美好生活、分享体验"—— 把空间变成一本可以走进去的生活日记。照片和视频记录了画面,却丢掉了**地点、氛围和当时的情绪**;「留光」想做的,是把美好瞬间留在它真实发生的地方。
+
+---
+
+## 已知限制(如实说明)
+
+| 限制 | 原因 |
+|---|---|
+| 光团位置是"相对坐标" | 尚未接入 PICO Spatial Anchor,目前按相对距离匹配,不是真实世界坐标 |
+| 云端走明文 HTTP | 境内服务器 + 域名无法及时 ICP 备案(赛期取舍,见上) |
+| 窗口高度固定 560dp | SDK 6.3.4 的 `WindowContainer` 行为(已实测确认) |
+| 素材选择器只切换预置素材 | 系统文件选择器已接入照片,音频/视频/3D 仍在预置素材间切换 |
