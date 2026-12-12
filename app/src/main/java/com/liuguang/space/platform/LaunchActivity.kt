@@ -172,6 +172,18 @@ class LaunchActivity : SpatialLaunchActivity() {
                     android.util.Log.i("liuguang", "DEBUG_MAKE_PUBLIC_ORB received")
                     com.liuguang.space.content.DockControl.debugMakePublicOrb?.invoke()
                 }
+                "com.liuguang.DEBUG_MAKE_EMPTY_TITLE_ORB" -> {
+                    // 调试专用:造一个**只有内容、没有标题**的光团。
+                    //
+                    // 用途:验证 2026-12-12 修的那个 bug ——
+                    //   标题不是必填,但短按光团时原来只判 title/audio,
+                    //   所以"只有内容"的光团点下去**不开窗口**,
+                    //   用户以为新建失败。
+                    //
+                    // 用法:adb shell am broadcast -a com.liuguang.DEBUG_MAKE_EMPTY_TITLE_ORB
+                    android.util.Log.i("liuguang", "DEBUG_MAKE_EMPTY_TITLE_ORB received")
+                    com.liuguang.space.content.DockControl.debugMakeEmptyTitleOrb?.invoke()
+                }
                 "com.liuguang.DEBUG_OPEN_OWNER" -> {
                     // 调试专用:直接打开某个光团主人的主页。
                     //
@@ -293,6 +305,11 @@ class LaunchActivity : SpatialLaunchActivity() {
         registerReceiver(
             debugReceiver,
             IntentFilter("com.liuguang.DEBUG_MAKE_PUBLIC_ORB"),
+            Context.RECEIVER_EXPORTED,
+        )
+        registerReceiver(
+            debugReceiver,
+            IntentFilter("com.liuguang.DEBUG_MAKE_EMPTY_TITLE_ORB"),
             Context.RECEIVER_EXPORTED,
         )
         registerReceiver(

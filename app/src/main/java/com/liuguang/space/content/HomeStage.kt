@@ -531,6 +531,14 @@ internal object DockControl {
      *   scene.toggleMemory(...) + navigator.openWindowContainer("memory_window_$i")
      */
     var debugOpenMemoryWindow: ((Int) -> Unit)? = null
+    /**
+     * 调试专用:造一个**只有内容、没有标题**的光团。
+     *
+     * 用于复现/回归 2026-12-12 那个 bug:
+     *   标题不是必填,但短按光团时原来只判 title/audio,
+     *   所以这种光团点下去不开窗口,看起来像"新建失败"。
+     */
+    var debugMakeEmptyTitleOrb: (() -> Unit)? = null
 }
 
 // 注:工具条已改为 WindowContainer("dock_window") 实现,
@@ -885,9 +893,30 @@ fun HomeStage() {
         }
     }
 
+    DockControl.debugMakeEmptyTitleOrb = {
+        // 标题留空、只写内容 —— 这是产品允许的用法,但之前点不开
+        scene.createMemory(
+            titleText = "",
+            contentText = "只有内容没有标题的光团",
+            nameText = "",
+            image = null, audio = null, model = null, video = null,
+            isPublic = false,
+        )
+        val last = MemoryListState.memories.lastOrNull()
+        android.util.Log.i(
+            "liuguang",
+            "DEBUG_MAKE_EMPTY_TITLE_ORB: created id=${last?.id} title=[${last?.title}] " +
+                "quote=[${last?.quote}]",
+        )
+        // 建完立刻按"真机短按"的路径打开它,直接验证窗口会不会弹
+        if (last != null) {
+            val idx = MemoryListState.memories.indexOfFirst { it.id == last.id }
+            DockControl.debugOpenMemoryWindow?.invoke(idx)
+        }
+    }
+
     // 调试:真正打开第 N 个光团的内容窗口(走和真机点击完全相同的那条路径)
-    DockControl.debugOpenMemoryWindow = { index ->
-        val mem = MemoryListState.memories.getOrNull(index)
+    DockControl.debugOpenMemoryWindow = { index ->        val mem = MemoryListState.memories.getOrNull(index)
         if (mem == null) {
             android.util.Log.w("liuguang", "debugOpenMemoryWindow: no memory at $index")
         } else {
@@ -899,7 +928,10 @@ fun HomeStage() {
                     val winId = "memory_window_$idx"
                     val audioWinId = "audio_window_$idx"
                     if (open) {
-                        if (memory.title.isNotEmpty()) {
+                        // 和真机点击路径保持一致:只有内容没有标题时也要开文字窗口
+                        val hasTextContent = memory.title.isNotEmpty() ||
+                            memory.quote.isNotEmpty()
+                        if (hasTextContent) {
                             navigator.openWindowContainer(winId)
                         } else if (memory.audio != null) {
                             navigator.openWindowContainer(audioWinId)
@@ -1386,16 +1418,40 @@ fun HomeStage() {
                                             }
                                         } else if (!moved) {
                                             // 短按(没拖动)→ 有文字开文字窗口,有音频开音频窗口(两个独立);纯照片/3D 只切换内容
+                                            //
+                                            // ⚠️ 条件必须包含 quote(2026-12-12 修复的真实 bug):
+                                            //   原来只判 `title.isNotEmpty() || audio != null`。
+                                            //   但新建光团时**标题不是必填** —— 用户完全可以只填
+                                            //   「内容」不填「标题」,这是产品设计允许的
+                                            //   (createMemory 的判断也是"标题/内容/名字/素材任一非空"即可)。
+                                            //
+                                            //   结果:一个只有内容、没有标题、没有音频的光团,
+                                            //   点它不进 else 分支 → 只 toggleContent(点亮+显示素材),
+                                            //   **一个窗口都不开**。用户看到"光团亮了但什么都没弹出来",
+                                            //   以为"新建失败了"。
+                                            //   云端实测就有这种数据:test 的 u77158
+                                            //   title="" name="" quote="11122132" —— 正是这个 bug 的产物。
+                                            //
+                                            //   修法:判空改成"有任何一个能显示的文字"。
                                             val mem = scene.memoryOf(target)
-                                            if (mem != null && (mem.title.isNotEmpty() || mem.audio != null)) {
+                                            val hasText = mem != null &&
+                                                (mem.title.isNotEmpty() ||
+                                                    mem.quote.isNotEmpty() ||
+                                                    mem.audio != null)
+                                            if (mem != null && hasText) {
                                                 scene.toggleMemory(target) { memory, index, open ->
                                                     val winId = "memory_window_$index"
                                                     val audioWinId = "audio_window_$index"
                                                     if (open) {
                                                         // 有文字 → 开文字窗口;有音频 → 开音频窗口(错开时间让系统自动排布)
-                                                        if (memory.title.isNotEmpty()) {
+                                                        //
+                                                        // ⚠️ 同样要判 quote:只有内容没有标题时也必须开文字窗口,
+                                                        //    否则内容永远看不到。
+                                                        val hasTextContent = memory.title.isNotEmpty() ||
+                                                            memory.quote.isNotEmpty()
+                                                        if (hasTextContent) {
                                                             navigator.openWindowContainer(winId)
-                                                            // 文字窗口先开,音频窗口延迟打开,系统会自动错开位置避免重叠
+                                                            // 有音频再叠开音频窗口,系统会自动错开位置避免重叠
                                                             if (memory.audio != null) {
                                                                 android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
                                                                     navigator.openWindowContainer(audioWinId)
@@ -1935,6 +1991,10 @@ fun MemoryWindowContent(memory: Memory) {
             if (memory.title.isNotEmpty()) {
                 // ⚠️ 深色文字:窗口是乳白磨砂底,白字会糊掉(和表单同一问题)
                 Text(text = memory.title, fontSize = 44.sp, color = formInk)
+            } else {
+                // 标题不是必填。标题为空时给一个兜底标题,而不是让这一行
+                // 只剩一个 ✕ 按钮悬在右上角 —— 那样看起来像窗口没加载出来。
+                Text(text = "留光", fontSize = 44.sp, color = formInkFaint)
             }
             Button(
                 onClick = { navigator.closeWindowContainer() },
@@ -2518,6 +2578,36 @@ fun CreateWindowContent() {
                         text = if (editing) "保存修改" else "下一步:命名",
                         fontSize = 18.sp,
                         color = Color.White,
+                    )
+                }
+            }
+
+            // ---- 空内容提示 ----
+            //
+            // ⚠️ 为什么需要(2026-12-12 修复):
+            //   新建页允许什么都不填就点「下一步」→ 再点「确认创建」,
+            //   会得到一个 title / quote / name / 素材**全空**的光团。
+            //   那种光团在场景里是个空壳:点它不进窗口、也看不出任何内容,
+            //   用户会以为"新建失败了"。
+            //   这里提示"至少写点什么",但**不拦着**用户点按钮 ——
+            //   拦着会让人困惑(按钮看起来坏了),提示更符合直觉。
+            val isEmptyForm = !editing &&
+                CreateState.title.value.text.isBlank() &&
+                CreateState.content.value.text.isBlank() &&
+                CreateState.image.value == null &&
+                CreateState.audio.value == null &&
+                CreateState.video.value == null &&
+                CreateState.model.value == null
+            if (isEmptyForm) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "至少写一句,或选一样素材 —— 否则这团光空空的",
+                        fontSize = 14.sp,
+                        color = formInkFaint,
                     )
                 }
             }
