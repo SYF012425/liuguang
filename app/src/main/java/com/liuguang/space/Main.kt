@@ -229,8 +229,13 @@ fun mainApp(scope: SpatialAppScope) =
                 Box(
                     modifier = Modifier
                         .windowConstraints(
-                            minWidth = 480.dp, minHeight = 720.dp,
-                            maxWidth = 620.dp, maxHeight = 1200.dp,
+                            // ⚠️ 高度要容得下登录页最长的状态。
+                            // 加了第二个演示账号(「点击填入」多一行)后,
+                            // 内容高度多出约 50dp,原来的 minHeight=720 装不下,
+                            // 底部「还没有账号?注册」被裁掉、窗口底板露出来。
+                            // 现在 minHeight 提到 820。
+                            minWidth = 480.dp, minHeight = 820.dp,
+                            maxWidth = 620.dp, maxHeight = 1300.dp,
                         )
                         .clip(RoundedCornerShape(36.dp))
                         .backgroundMaterial(enable = true, style = Material.Thick),

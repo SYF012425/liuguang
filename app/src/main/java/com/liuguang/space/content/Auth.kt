@@ -41,6 +41,28 @@ internal object AuthStore {
     internal const val BUILTIN_USER = "cs"
     internal const val BUILTIN_PASS = "123456"
 
+    /**
+     * 第二个内置账号。
+     *
+     * 为什么需要:要验证「A 设为公开的光团,B 能不能看见」——
+     * 这必须用两个不同账号对比。原来只有一个 cs,切号要先退出、再手打密码,
+     * 现场测起来很麻烦。
+     *
+     * 现在登录页有两个「点击填入」入口,一键切换,不用手打。
+     *
+     * 用途(和 cs 配对):
+     *   cs   建的公开光团 → 用 test 登录后应该看得见
+     *   cs   建的私密光团 → 用 test 登录后一定看不见
+     */
+    internal const val BUILTIN_USER_2 = "test"
+    internal const val BUILTIN_PASS_2 = "123456"
+
+    /** 内置账号列表(user to password),供登录页渲染「点击填入」按钮 */
+    internal val builtinAccounts: List<Pair<String, String>> = listOf(
+        BUILTIN_USER to BUILTIN_PASS,
+        BUILTIN_USER_2 to BUILTIN_PASS_2,
+    )
+
     private fun sp(c: Context) = c.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
     /**
@@ -53,10 +75,19 @@ internal object AuthStore {
         val p = sp(c)
         if (p.getBoolean(KEY_SEEDED, false)) return
         val users = loadUsers(c).toMutableMap()
-        if (!users.containsKey(BUILTIN_USER)) {
-            users[BUILTIN_USER] = hash(BUILTIN_PASS)
+        var changed = false
+        builtinAccounts.forEach { (name, pass) ->
+            if (!users.containsKey(name)) {
+                users[name] = hash(pass)
+                changed = true
+            }
+        }
+        if (changed) {
             saveUsers(c, users)
-            android.util.Log.i("liuguang", "builtin account seeded: $BUILTIN_USER")
+            android.util.Log.i(
+                "liuguang",
+                "builtin accounts seeded: ${builtinAccounts.joinToString { it.first }}",
+            )
         }
         p.edit().putBoolean(KEY_SEEDED, true).apply()
     }

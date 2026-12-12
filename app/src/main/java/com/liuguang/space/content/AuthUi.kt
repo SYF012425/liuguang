@@ -204,24 +204,38 @@ fun LoginContent() {
 
         Spacer(modifier = Modifier.height(14.dp))
 
-        // 演示账号提示:一键填入,省去现场输入密码的麻烦
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(authCard)
-                .clickable {
-                    name = TextFieldValue("cs")
-                    password = TextFieldValue("123456")
-                    AuthState.error.value = null
-                }
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(text = "演示账号  cs / 123456", fontSize = 14.sp, color = authInkDim)
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(text = "点击填入", fontSize = 14.sp, color = authAccent)
+        // 演示账号:两个内置号,各一个「点击填入」。
+        //
+        // ⚠️ 为什么放两个:
+        //    要验证「A 设成公开的光团,B 能不能看见」「A 设成私密的 B 一定看不见」,
+        //    必须用两个不同账号对比。原来只有一个 cs,切号要先退出再手打密码,
+        //    测起来很麻烦。现在两个都能一键填入。
+        //
+        // 布局:两行竖排(横排会挤,窗口宽 480~620dp,两个号加密码放一行放不下)。
+        AuthStore.builtinAccounts.forEach { (accName, accPass) ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(authCard)
+                    .clickable {
+                        name = TextFieldValue(accName)
+                        password = TextFieldValue(accPass)
+                        AuthState.error.value = null
+                    }
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "演示账号  $accName / $accPass",
+                    fontSize = 14.sp,
+                    color = authInkDim,
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(text = "点击填入", fontSize = 14.sp, color = authAccent)
+            }
+            Spacer(modifier = Modifier.height(8.dp))
         }
 
         Spacer(modifier = Modifier.height(16.dp))
