@@ -172,6 +172,36 @@ class LaunchActivity : SpatialLaunchActivity() {
                     android.util.Log.i("liuguang", "DEBUG_MAKE_PUBLIC_ORB received")
                     com.liuguang.space.content.DockControl.debugMakePublicOrb?.invoke()
                 }
+                "com.liuguang.DEBUG_OPEN_OWNER" -> {
+                    // 调试专用:直接打开某个光团主人的主页。
+                    //
+                    // 为什么需要:主人胶囊在**窗口里的 Compose 控件**,模拟器点得到;
+                    // 但"先进光团、再点胶囊"这两步串起来很麻烦,
+                    // 这条广播直接跳到第二步,方便单独验证主人主页的样子。
+                    //
+                    // 取第一个有主人的光团;没有就退化成当前登录用户。
+                    //
+                    // 用法:adb shell am broadcast -a com.liuguang.DEBUG_OPEN_OWNER
+                    android.util.Log.i("liuguang", "DEBUG_OPEN_OWNER received")
+                    val owner = com.liuguang.space.content.MemoryListState.memories
+                        .firstNotNullOfOrNull { it.ownerName() }
+                        ?: com.liuguang.space.content.AuthState.currentUser.value
+                    if (owner != null) {
+                        com.liuguang.space.content.OwnerControl.open?.invoke(owner)
+                    } else {
+                        android.util.Log.w("liuguang", "DEBUG_OPEN_OWNER: no owner found")
+                    }
+                }
+                "com.liuguang.DEBUG_OPEN_MEMORY_WINDOW" -> {
+                    // 调试专用:直接打开第 N 个光团的内容窗口(默认第 0 个),
+                    // 用于单独验证「主人胶囊 + 时间」这一行的排版。
+                    //
+                    // 用法:adb shell am broadcast -a com.liuguang.DEBUG_OPEN_MEMORY_WINDOW \
+                    //         --ei index 0
+                    val idx = intent.getIntExtra("index", 0)
+                    android.util.Log.i("liuguang", "DEBUG_OPEN_MEMORY_WINDOW received index=$idx")
+                    com.liuguang.space.content.DockControl.debugOpenMemoryWindow?.invoke(idx)
+                }
             }
         }
     }
@@ -263,6 +293,16 @@ class LaunchActivity : SpatialLaunchActivity() {
         registerReceiver(
             debugReceiver,
             IntentFilter("com.liuguang.DEBUG_MAKE_PUBLIC_ORB"),
+            Context.RECEIVER_EXPORTED,
+        )
+        registerReceiver(
+            debugReceiver,
+            IntentFilter("com.liuguang.DEBUG_OPEN_OWNER"),
+            Context.RECEIVER_EXPORTED,
+        )
+        registerReceiver(
+            debugReceiver,
+            IntentFilter("com.liuguang.DEBUG_OPEN_MEMORY_WINDOW"),
             Context.RECEIVER_EXPORTED,
         )
     }

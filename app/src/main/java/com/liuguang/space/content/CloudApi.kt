@@ -335,6 +335,9 @@ internal object CloudApi {
                         createdAt = o.optLong("createdAt", 0L),
                         // 从云端来的,标记为"地图光团"
                         source = SOURCE_MAP,
+                        // 主人:服务器 /api/nearby 返回的 user 字段(分享者用户名)。
+                        // 光团内容窗口里要显示"谁留下的",并支持点进主人主页。
+                        owner = o.optString("user"),
                     )
                 }
             } else {

@@ -17,6 +17,7 @@ import com.liuguang.space.content.HomeStage
 import com.liuguang.space.content.MemoryListState
 import com.liuguang.space.content.MemoryWindowContent
 import com.liuguang.space.content.MenuWindowContent
+import com.liuguang.space.content.OwnerWindowContent
 import com.liuguang.space.content.AudioWindowContent
 import com.liuguang.space.content.AuthWindowContent
 import com.liuguang.space.content.ProfileWindowContent
@@ -211,6 +212,35 @@ fun mainApp(scope: SpatialAppScope) =
                         .backgroundMaterial(enable = true, style = Material.Thick),
                 ) {
                     ProfileWindowContent()
+                }
+            }
+        }
+        // 主人主页窗口(点光团内容里的主人胶囊进来)
+        //
+        // 为什么单独一个窗口而不是复用 me_window:
+        //   me_window 是「我的」—— 只能看自己,还能改/删自己的光团;
+        //   这里是「别人的主页」—— 只读,只能看他公开出来的光团。
+        //   两者权限完全不同,合并会让"我的"里出现别人的管理按钮。
+        WindowContainer(
+            id = "owner_window",
+            resizeType = ContainerResizeType.ContentSize,
+            defaultCaptionBarType = CaptionBarType.AutomaticHide,
+        ) {
+            PicoTheme {
+                Box(
+                    modifier = Modifier
+                        .windowConstraints(
+                            // ⚠️ 高度按**最少内容**定:头像 + 一句说明 + 空列表提示 + 隐私说明。
+                            //    之前写 520dp,内容只有 400dp 出头,窗口底部空了一大块 ——
+                            //    ContentSize 模式下 minHeight 会把窗口**撑到**这个值,
+                            //    多出来的就是那块空白。
+                            minWidth = 560.dp, minHeight = 700.dp,
+                            maxWidth = 760.dp, maxHeight = 1000.dp,
+                        )
+                        .clip(RoundedCornerShape(32.dp))
+                        .backgroundMaterial(enable = true, style = Material.Thick),
+                ) {
+                    OwnerWindowContent()
                 }
             }
         }

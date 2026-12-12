@@ -83,6 +83,8 @@ internal object MemoryStore {
                             createdAt = o.optLong("createdAt", 0L),
                             // 来源:旧存档没有 -> 我的光团
                             source = o.optString("source", SOURCE_MINE),
+                            // 主人:旧存档没有 -> 空串,由 Memory.ownerName() 退回当前用户
+                            owner = o.optString("owner", ""),
                         )
                     )
                 }
@@ -119,6 +121,8 @@ internal object MemoryStore {
                         put("createdAt", m.createdAt)
                         // 来源:我的 / 地图
                         put("source", m.source)
+                        // 主人(用户名):谁的记忆
+                        put("owner", m.owner)
                     }
                 )
             }
