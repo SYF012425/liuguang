@@ -1258,6 +1258,8 @@ fun SettingsWindowContent() {
     val ctx = LocalContext.current
     val nav = LocalSpatialNavigator.current
     var enabled by remember { mutableStateOf(IntroPrefs.isEnabled(ctx)) }
+    // 空间网格操作后的提示文字(保存成功/恢复成功/还没扫到)
+    var meshTip by remember { mutableStateOf("") }
     val me = AuthState.currentUser.value
 
     Column(
@@ -1344,6 +1346,46 @@ fun SettingsWindowContent() {
                     SpatialMeshControl.toggle?.invoke(on)
                 },
             )
+        }
+
+        // ---- 保存 / 恢复房间 ----
+        //
+        // 用户核心诉求:「当我再次打开时就像回到了这个房间一样」
+        //
+        // 系统给的网格只在当前会话有效 —— App 一关就没了。
+        // 所以必须提供"存下来"和"读回来"两个动作。
+        //
+        // 恢复走的是**纯本地重建**(MeshResource.createWithMeshModel),
+        // 不启动扫描 —— 所以即使换了个房间/换了环境,也能看到当初那个房间。
+        if (SpatialMeshManager.running || (SpatialMeshControl.hasSaved?.invoke() == true)) {
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Button(
+                    onClick = {
+                        val n = SpatialMeshControl.save?.invoke() ?: 0
+                        meshTip = if (n > 0) "已保存 $n 个区域,下次打开可以恢复" else "还没有扫到房间,先打开上面的开关"
+                    },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(text = "保存房间", fontSize = 16.sp, color = Color.White)
+                }
+                Button(
+                    onClick = {
+                        val n = SpatialMeshControl.restore?.invoke() ?: 0
+                        meshTip = if (n > 0) "已恢复 $n 个区域" else "还没有保存过房间"
+                    },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(text = "恢复房间", fontSize = 16.sp, color = Color.White)
+                }
+            }
+            if (meshTip.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(text = meshTip, fontSize = 13.sp, color = settingsInkDim)
+            }
         }
 
         Spacer(modifier = Modifier.height(20.dp))

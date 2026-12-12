@@ -152,6 +152,30 @@ class LaunchActivity : SpatialLaunchActivity() {
                     android.util.Log.i("liuguang", "DEBUG_MAKE_VIDEO_ORB received")
                     com.liuguang.space.content.DockControl.debugMakeVideoOrb?.invoke()
                 }
+                "com.liuguang.DEBUG_INJECT_FAKE_ROOM" -> {
+                    // 调试专用:注入假房间数据,验证"保存→恢复"链路。
+                    //
+                    // 模拟器不产生真实空间网格(state=PAUSED),所以存档逻辑
+                    // 没法用真数据验证。这条造一个 2m³ 的假房间,
+                    // 用来证明序列化/JSON/重建/位姿还原都正确。
+                    //
+                    // 用法:adb shell am broadcast -a com.liuguang.DEBUG_INJECT_FAKE_ROOM
+                    //      → DEBUG_SAVE_MESH → DEBUG_RESTORE_MESH
+                    android.util.Log.i("liuguang", "DEBUG_INJECT_FAKE_ROOM received")
+                    com.liuguang.space.content.DockControl.debugInjectFakeRoom?.invoke()
+                }
+                "com.liuguang.DEBUG_SAVE_MESH" -> {
+                    // 调试专用:保存当前扫描到的房间到本地
+                    // 用法:adb shell am broadcast -a com.liuguang.DEBUG_SAVE_MESH
+                    android.util.Log.i("liuguang", "DEBUG_SAVE_MESH received")
+                    com.liuguang.space.content.DockControl.debugSaveMesh?.invoke()
+                }
+                "com.liuguang.DEBUG_RESTORE_MESH" -> {
+                    // 调试专用:从本地存档恢复房间(不重新扫描)
+                    // 用法:adb shell am broadcast -a com.liuguang.DEBUG_RESTORE_MESH
+                    android.util.Log.i("liuguang", "DEBUG_RESTORE_MESH received")
+                    com.liuguang.space.content.DockControl.debugRestoreMesh?.invoke()
+                }
                 "com.liuguang.DEBUG_TOGGLE_MESH" -> {
                     // 调试专用:启停空间网格扫描(房间建模)
                     //
@@ -422,6 +446,21 @@ class LaunchActivity : SpatialLaunchActivity() {
         registerReceiver(
             debugReceiver,
             IntentFilter("com.liuguang.DEBUG_MAKE_VIDEO_ORB"),
+            Context.RECEIVER_EXPORTED,
+        )
+        registerReceiver(
+            debugReceiver,
+            IntentFilter("com.liuguang.DEBUG_INJECT_FAKE_ROOM"),
+            Context.RECEIVER_EXPORTED,
+        )
+        registerReceiver(
+            debugReceiver,
+            IntentFilter("com.liuguang.DEBUG_SAVE_MESH"),
+            Context.RECEIVER_EXPORTED,
+        )
+        registerReceiver(
+            debugReceiver,
+            IntentFilter("com.liuguang.DEBUG_RESTORE_MESH"),
             Context.RECEIVER_EXPORTED,
         )
         registerReceiver(

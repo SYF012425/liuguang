@@ -607,6 +607,17 @@ internal object DockControl {
     var debugToggleMesh: (() -> Unit)? = null
     /** 调试专用:切换网格显示/隐藏 */
     var debugToggleMeshVisible: (() -> Unit)? = null
+    /** 调试专用:保存当前扫描到的房间 */
+    var debugSaveMesh: (() -> Unit)? = null
+    /** 调试专用:从存档恢复房间(不重新扫描) */
+    var debugRestoreMesh: (() -> Unit)? = null
+    /**
+     * 调试专用:注入假房间数据,用于在模拟器上验证存档链路。
+     *
+     * 模拟器不产生真实空间网格,所以"保存→恢复"这两步没法真跑。
+     * 这条命令造一个 2m×2m×2m 的假房间,证明序列化/重建/位姿还原都对。
+     */
+    var debugInjectFakeRoom: (() -> Unit)? = null
 }
 
 // 注:工具条已改为 WindowContainer("dock_window") 实现,
@@ -1157,6 +1168,26 @@ fun HomeStage() {
             android.util.Log.i("liuguang", "MESH: stopped by user")
         }
     }
+    // 保存当前扫描到的房间(用户要的"下次打开还回到这个房间")
+    SpatialMeshControl.save = {
+        val n = SpatialMeshManager.saveToDisk(context)
+        android.util.Log.i("liuguang", "MESH: saved $n meshes")
+        n
+    }
+    // 从存档重建(不重新扫描)
+    SpatialMeshControl.restore = {
+        val add = scene.entityAdder()
+        if (add == null) {
+            android.util.Log.w("liuguang", "MESH: restore skipped, scene not bound")
+            0
+        } else {
+            val n = SpatialMeshManager.loadFromDisk(context, add)
+            android.util.Log.i("liuguang", "MESH: restoring $n meshes from disk")
+            n
+        }
+    }
+    SpatialMeshControl.hasSaved = { SpatialMeshManager.hasSaved(context) }
+    SpatialMeshControl.clearSaved = { SpatialMeshManager.clearSaved(context) }
 
     // 调试:启停空间网格
     DockControl.debugToggleMesh = {
@@ -1172,6 +1203,23 @@ fun HomeStage() {
     }
     DockControl.debugToggleMeshVisible = {
         SpatialMeshManager.toggle()
+    }
+    DockControl.debugSaveMesh = {
+        val n = SpatialMeshControl.save?.invoke() ?: 0
+        android.util.Log.i("liuguang", "MESH: debug save -> $n meshes")
+    }
+    DockControl.debugRestoreMesh = {
+        val n = SpatialMeshControl.restore?.invoke() ?: 0
+        android.util.Log.i("liuguang", "MESH: debug restore -> $n meshes")
+    }
+    DockControl.debugInjectFakeRoom = {
+        val add = scene.entityAdder()
+        if (add == null) {
+            android.util.Log.w("liuguang", "MESH: inject skipped, scene not bound")
+        } else {
+            val n = SpatialMeshManager.injectFakeRoomForTest(add)
+            android.util.Log.i("liuguang", "MESH: injected fake room -> $n")
+        }
     }
 
     DockControl.debugRayCastCloseBtn = {
@@ -3831,6 +3879,14 @@ internal class LightClusterScene {
 
     // 背景碰撞体:承接"长按空白处"的射线(空白处没有实体,射线打空,手势不触发)
     private var backgroundHitPlane: Entity? = null
+
+    /**
+     * 取"往场景加实体"的回调。
+     *
+     * 供空间网格从存档重建时使用 —— 那条路径不经过 bind(),
+     * 需要单独拿到 content.addEntity。
+     */
+    fun entityAdder(): ((Entity) -> Unit)? = addEntity
 
     /**
      * 启动空间网格扫描(房间建模)。
