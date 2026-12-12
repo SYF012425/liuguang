@@ -1277,22 +1277,36 @@ fun HomeStage() {
     // 记忆数量变化(新建光团)时,下一帧补挂新光团的命名标签
     LaunchedEffect(MemoryListState.memories.size) {
         delay(50L) // 等 attachments 重组出新面板
+        android.util.Log.i(
+            "liuguang",
+            "relink attachments: memories=${MemoryListState.memories.size}",
+        )
         MemoryListState.memories.forEachIndexed { i, m ->
             scene.attachmentsProvider?.invoke("label_$i")?.let { panel ->
                 scene.attachLabel(i, panel)
-            }
+            } ?: android.util.Log.w("liuguang", "relink: label_$i 不存在")
             // ★ 控制条也要在这里补注册。
             //
             // 原来只补挂标签,漏了控制条 —— 新建的光团永远拿不到自己的控制条,
             // 表现就是"第二个视频没有控制条"。
             // attachments 是按 MemoryListState.memories 的索引声明的,
             // 所以新光团出现后第 i 个 video_control_$i 才会存在,这里正好取到。
-            scene.attachmentsProvider?.invoke("video_control_$i")?.let { panel ->
-                scene.registerVideoControlPanel(m.id, panel)
+            val ctrlPanel = scene.attachmentsProvider?.invoke("video_control_$i")
+            if (ctrlPanel != null) {
+                scene.registerVideoControlPanel(m.id, ctrlPanel)
+                android.util.Log.i(
+                    "liuguang",
+                    "relink: video_control_$i -> ${m.id} (video=${m.video != null})",
+                )
                 // 如果这个光团的视频已经打开了,立刻把控制条挂上去
                 if (MemoryState.openIds.value.contains(m.id)) {
                     scene.attachVideoControlToPanel(m.id)
                 }
+            } else {
+                android.util.Log.w(
+                    "liuguang",
+                    "relink: video_control_$i 不存在(memory=${m.id} video=${m.video != null})",
+                )
             }
         }
     }
@@ -3417,8 +3431,23 @@ internal class LightClusterScene {
      *    所以同时开两个视频时只有一个有控制条 —— 这正是用户看到的现象。
      */
     fun attachVideoControlToPanel(memoryId: String) {
-        val panel = videoPanels[memoryId] ?: return
-        val control = videoControlPanels[memoryId] ?: return
+        val panel = videoPanels[memoryId]
+        val control = videoControlPanels[memoryId]
+        // 诊断日志:确认控制条挂不上时到底是哪一步缺东西
+        android.util.Log.i(
+            "liuguang",
+            "attachVideoControl($memoryId): panel=${panel != null} " +
+                "control=${control != null} prep=${videoPrepared[memoryId]}",
+        )
+        if (panel == null || control == null) {
+            android.util.Log.w(
+                "liuguang",
+                "attachVideoControl($memoryId) ABORT: " +
+                    (if (panel == null) "videoPanels 里没有这个光团(视频面板没建出来) " else "") +
+                    (if (control == null) "videoControlPanels 里没有(控制条贴片没注册)" else ""),
+            )
+            return
+        }
         if (control.getParent() != panel) {
             // 局部坐标:视频面板中心下方。
             // 控制条高度从 220dp 降到 96dp(改为横排),所以偏移量也要相应减小,
@@ -3427,6 +3456,7 @@ internal class LightClusterScene {
             panel.addChild(control)
         }
         control.enabled = true
+        android.util.Log.i("liuguang", "attachVideoControl($memoryId): attached & enabled")
     }
 
     /** 收起某个视频的控制条(视频关闭时调用) */
@@ -4266,6 +4296,38 @@ internal class LightClusterScene {
         // 8 米足够覆盖"同一个房间 + 走廊",又不至于把整栋楼的都拉过来。
         CloudApi.fetchNearby(context, 0f, 1.4f, -1.8f, 8f) { remote ->
             android.util.Log.i("liuguang", "cloud nearby: ${remote.size} orbs")
+            // ══════════════════════════════════════════════════════════════
+            // ⚠️ 必须 post 到**下一帧**再做列表变更(2026-12-13 修复崩溃)
+            //
+            // 崩溃日志:
+            //   java.lang.IllegalStateException:
+            //   Unsupported concurrent change during composition.
+            //   A state object was modified by composition as well as
+            //   being modified outside composition.
+            //
+            // 原因:fetchNearby 的回调跑在主线程,而它内部会**同步**修改
+            //   MemoryListState.memories(mutableStateListOf)。
+            //   如果这个回调恰好落在 Compose 正在组合 attachments 的那一帧里,
+            //   就变成"组合过程中修改了它正在读的状态" —— Compose 直接抛异常。
+            //
+            //   表现:登录后拉到云端光团的瞬间 App 直接崩掉,
+            //   用户看不到任何光团(所以被误报成"光团没显示")。
+            //
+            // 修法:用 Handler.post 推到当前帧之后执行。
+            //   此时组合已经提交完成,改 state 是安全的,会触发一次正常重组。
+            // ══════════════════════════════════════════════════════════════
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                applyRemoteOrbs(remote)
+            }
+        }
+    }
+
+    /**
+     * 把云端拉到的光团并入场景(必须在组合之外的时机调用)。
+     *
+     * 幂等:先清掉上次同步的地图光团,再添加新的。
+     */
+    private fun applyRemoteOrbs(remote: List<Memory>) {
             // 1) 清掉上一次同步的地图光团
             val oldMapIds = MemoryListState.memories
                 .filter { it.source == SOURCE_MAP }
@@ -4322,7 +4384,6 @@ internal class LightClusterScene {
             // 装配完成后按当前规则刷一次可见性
             // (云端光团是异步到达的,可能在开场动画期间到达 —— 那时必须保持隐藏)
             refreshClusterVisibility()
-        }
     }
 
     /**
