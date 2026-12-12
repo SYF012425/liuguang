@@ -279,6 +279,25 @@ class LaunchActivity : SpatialLaunchActivity() {
                     android.util.Log.i("liuguang", "DEBUG_MAKE_PUBLIC_ORB received")
                     com.liuguang.space.content.DockControl.debugMakePublicOrb?.invoke()
                 }
+                "com.liuguang.DEBUG_MENU_OWN_ORB" -> {
+                    // 调试专用:直接弹出**自己的光团**的操作菜单,
+                    // 用于验证「记录这个空间」按钮确实在里面。
+                    //
+                    // 用法:adb shell am broadcast -a com.liuguang.DEBUG_MENU_OWN_ORB
+                    android.util.Log.i("liuguang", "DEBUG_MENU_OWN_ORB received")
+                    val mine = com.liuguang.space.content.MemoryListState.memories
+                        .firstOrNull { it.isMine() }
+                    if (mine != null) {
+                        com.liuguang.space.content.MenuState.targetId.value = mine.id
+                        android.util.Log.i(
+                            "liuguang",
+                            "DEBUG_MENU_OWN_ORB: target=${mine.id}",
+                        )
+                        com.liuguang.space.content.DockControl.debugOpenMenu?.invoke()
+                    } else {
+                        android.util.Log.w("liuguang", "DEBUG_MENU_OWN_ORB: 没有自己的光团")
+                    }
+                }
                 "com.liuguang.DEBUG_MENU_OTHER_ORB" -> {
                     // 调试专用:直接弹出**别人的光团**的操作菜单,
                     // 用于验证它只显示"这是 Ta 的光团 + 关闭",没有改/删按钮。
@@ -523,6 +542,11 @@ class LaunchActivity : SpatialLaunchActivity() {
         registerReceiver(
             debugReceiver,
             IntentFilter("com.liuguang.DEBUG_MAKE_PUBLIC_ORB"),
+            Context.RECEIVER_EXPORTED,
+        )
+        registerReceiver(
+            debugReceiver,
+            IntentFilter("com.liuguang.DEBUG_MENU_OWN_ORB"),
             Context.RECEIVER_EXPORTED,
         )
         registerReceiver(
