@@ -39,6 +39,19 @@ class LaunchActivity : SpatialLaunchActivity() {
                     android.util.Log.i("liuguang", "DEBUG_DOCK broadcast received")
                     com.liuguang.space.content.DockControl.debugShow?.invoke()
                 }
+                "com.liuguang.DEBUG_CLOSE_AUTH" -> {
+                    // 调试专用:模拟"用户点标题栏 ✕ 关掉登录窗口"。
+                    //
+                    // 为什么不直接用 adb 点 ✕:模拟器射线点不到窗口内的控件,
+                    // 而这条路径要验证的恰恰是"窗口离场后状态有没有收回来"。
+                    //
+                    // 真实路径是 AuthWindowContent 里的 isOnstage 监听,
+                    // 这里直接 closeWindowContainer 就会触发同一个监听。
+                    //
+                    // 用法:adb shell am broadcast -a com.liuguang.DEBUG_CLOSE_AUTH
+                    android.util.Log.i("liuguang", "DEBUG_CLOSE_AUTH received")
+                    com.liuguang.space.content.AuthControl.closeWindow?.invoke()
+                }
                 "com.liuguang.DEBUG_LOGIN" -> {
                     // 调试专用:跳过开场并直接弹登录窗口。
                     // 模拟器点不到 LINK 面板按钮时用这个进入登录流程。
@@ -261,6 +274,11 @@ class LaunchActivity : SpatialLaunchActivity() {
         registerReceiver(
             debugReceiver,
             IntentFilter("com.liuguang.DEBUG_DOCK"),
+            Context.RECEIVER_EXPORTED,
+        )
+        registerReceiver(
+            debugReceiver,
+            IntentFilter("com.liuguang.DEBUG_CLOSE_AUTH"),
             Context.RECEIVER_EXPORTED,
         )
         registerReceiver(

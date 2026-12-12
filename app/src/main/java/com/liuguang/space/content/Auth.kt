@@ -213,6 +213,13 @@ internal object AuthControl {
     var login: ((String, String) -> String?)? = null
     var register: ((String, String) -> String?)? = null
     var logout: (() -> Unit)? = null
+    /**
+     * 关闭认证窗口(调试用)。
+     *
+     * 真实路径是用户点标题栏 ✕,由 AuthWindowContent 的 isOnstage 监听收尾;
+     * 这条回调只是让模拟器能触发同一条路径(射线点不到窗口内控件)。
+     */
+    var closeWindow: (() -> Unit)? = null
 }
 
 /**

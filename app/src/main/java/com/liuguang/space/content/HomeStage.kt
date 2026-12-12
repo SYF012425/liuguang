@@ -684,9 +684,13 @@ fun HomeStage() {
         //   1) 立刻隐藏光团(未登录不能看别人的光团 —— 隐私设计)
         //   2) 回到 LINK START 确认页,让用户重新「登录」或「进入空间」
         //   之前只清了账号,人停在空场景里,不知道下一步该干什么。
-        scene.setClustersVisible(false)
+        scene.leaveScene()
         IntroControl.showConfirmPage?.invoke()
         android.util.Log.i("liuguang", "logout -> back to intro confirm page")
+    }
+    // 调试:模拟用户点标题栏 ✕ 关掉登录窗口(射线点不到窗口内控件)
+    AuthControl.closeWindow = {
+        navigator.closeWindowContainer("auth_window")
     }
     // 登录/注册页之间切换:**只切状态,不动窗口**。
     //

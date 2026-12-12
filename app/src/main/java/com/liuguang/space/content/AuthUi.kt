@@ -17,6 +17,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -34,6 +36,7 @@ import com.pico.spatial.ui.design.Button
 import com.pico.spatial.ui.design.Text
 import com.pico.spatial.ui.design.TextField
 import com.pico.spatial.ui.platform.containers.LocalSpatialNavigator
+import com.pico.spatial.ui.platform.LocalSpatialContainerStateManager
 
 // ---------------------------------------------------------------------------
 // 「留光」登录 / 注册界面
@@ -77,6 +80,50 @@ private val authCardBorder = Color(0x1A1F2A33)
  */
 @Composable
 fun AuthWindowContent() {
+    // ══════════════════════════════════════════════════════════════
+    // 用户点标题栏 ✕ 关掉登录窗口时,要回到「进入空间」确认页
+    //
+    // 用户反馈:
+    //   「进入空间之后把登录窗口关了就什么都没有了,
+    //     我希望关了之后回退到进入空间窗口」
+    //
+    // 为什么会出现"什么都没有":
+    //   点「登录」时 IntroControl.loginInstead 做了:
+    //     1) intro.confirm()   → 开场结束,IntroState 被 reset
+    //     2) showLogin = true  → Stage 让出输入
+    //     3) openWindowContainer("auth_window")
+    //   用户手动关窗口只走了系统那一步,**没人把状态收回来**:
+    //     开场已结束 → HUD / LINK START 面板都不显示,屏幕上就空了。
+    //
+    // ⚠️ 为什么用 DisposableEffect.onDispose 而不是 isOnstage 监听:
+    //   实测 isOnstage 这条路**回调一次都没触发**(logcat 里没有日志)。
+    //   原因是 closeWindowContainer 会把窗口的 Compose 组合直接销毁,
+    //   LaunchedEffect 来不及跑完就被取消。
+    //   onDispose 则是 Compose 保证会在"离开组合"时执行的钩子,
+    //   窗口销毁时一定会走到,是最可靠的信号。
+    //
+    // ⚠️ 必须判断"是不是真的被用户关掉":
+    //   onDispose 在"登录成功 → HomeStage 主动关窗口"时也会触发。
+    //   那种情况 currentUser 已经不是 null,所以用登录态把它排除掉。
+    // ══════════════════════════════════════════════════════════════
+    DisposableEffect(Unit) {
+        onDispose {
+            // 只在"窗口消失时仍然没登录"才回退 —— 那就是用户主动关的
+            if (AuthState.currentUser.value == null) {
+                android.util.Log.i(
+                    "liuguang",
+                    "auth_window disposed (user closed) -> back to confirm page",
+                )
+                AuthState.showLogin.value = false
+                AuthState.showRegister.value = false
+                AuthState.error.value = null
+                AuthState.pending.value = false
+                // 回到 LINK START 确认页(不重播隧道动画)
+                IntroControl.showConfirmPage?.invoke()
+            }
+        }
+    }
+
     // 用淡入淡出做切换过渡,视觉上更连贯(仍然只有一次窗口创建)
     val showRegister = AuthState.showRegister.value
     androidx.compose.animation.Crossfade(
