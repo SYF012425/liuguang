@@ -544,6 +544,14 @@ internal object DockControl {
     var debugSettings: (() -> Unit)? = null
     var debugProfile: (() -> Unit)? = null
     /**
+     * 工具条里的「记录空间」入口。
+     *
+     * 用户需求(2026-12-13):「记录空间要和我的、新建是同一个窗口(工具球)」。
+     * 点击后打开扫描引导窗口,引导用户环视房间,扫完绑定到"最近新建/选中的光团"。
+     * 绑定逻辑见 SpatialMeshControl.recordForMemory / finishScan。
+     */
+    var debugRecordSpace: (() -> Unit)? = null
+    /**
      * 调试专用:直接创建一个测试光团(带一个序号后缀的名字)。
      * 由 LaunchActivity 的 DEBUG_CREATE_MEMORY 广播触发,
      * 用于在模拟器上自动化验证"位置持久化"是否生效。
@@ -1073,6 +1081,31 @@ fun HomeStage() {
         // 和 AuthEvents.onOpenProfile 用同一个窗口 ID,避免出现两个内容相同的窗口
         navigator.openWindowContainer("me_window")
     }
+    DockControl.debugRecordSpace = {
+        // 工具球里的「记录空间」:不针对某个已有光团,而是扫完后
+        // **新建一个光团**绑定空间(用户需求「记录完在我的里能看到」)。
+        //
+        // 流程:
+        //   1) 关掉工具球,重置扫描状态
+        //   2) 目标光团 id 先置空 —— 表示"扫完新建"
+        //   3) 打开扫描引导窗口
+        //   4) finishScan 里发现 targetMemoryId 为空 → 自动新建光团 + 绑定
+        android.util.Log.i("liuguang", "dock 记录空间 -> open scan_window (new orb mode)")
+        dockShown = false
+        navigator.closeWindowContainer("dock_window")
+        if (SpatialMeshManager.running) SpatialMeshManager.stop()
+        SpatialScanState.reset()
+        // 标记为"新建模式":targetMemoryId 用特殊值 NEW,finishScan 据此新建光团
+        SpatialScanState.targetMemoryId.value = null
+        SpatialScanState.stage.value = SpatialScanState.Stage.GUIDING
+        val ok = scene.startSpatialMesh()
+        if (!ok) {
+            android.util.Log.w("liuguang", "MESH: record failed, scene not bound")
+            SpatialScanState.stage.value = SpatialScanState.Stage.IDLE
+        }
+        runCatching { navigator.closeWindowContainer("scan_window") }
+        navigator.openWindowContainer("scan_window")
+    }
 
     // 调试:广播直接建一个测试光团(用于自动化验证位置持久化)
     DockControl.debugCreateFromBroadcast = { suffix ->
@@ -1256,12 +1289,28 @@ fun HomeStage() {
 
     // ---- 引导窗口点「保存这个空间」----
     SpatialMeshControl.finishScan = finishScan@{
-        val mid = SpatialScanState.targetMemoryId.value
-        if (mid == null) {
-            android.util.Log.w("liuguang", "MESH: finishScan but no target memory")
-            return@finishScan
-        }
         SpatialScanState.stage.value = SpatialScanState.Stage.SAVING
+
+        // ---- 决定目标光团 ----
+        // 两种模式:
+        //   A) 长按光团 →「记录这个空间」:targetMemoryId 已有值,绑定到它
+        //   B) 工具球 →「记录空间」:targetMemoryId 为 null,扫完**新建**一个光团
+        var mid = SpatialScanState.targetMemoryId.value
+        if (mid == null) {
+            // 新建模式:造一个光团,标题默认「记录的空间」
+            val newId = "space_" + System.currentTimeMillis()
+            scene.createMemory(
+                titleText = "记录的空间",
+                contentText = "这个空间里的一段记忆",
+                nameText = "空间",
+                image = null, audio = null, model = null, video = null,
+                idOverride = newId,
+            )
+            mid = newId
+            SpatialScanState.targetMemoryId.value = newId
+            android.util.Log.i("liuguang", "MESH: finishScan new-orb mode -> created $newId")
+        }
+
         // 绑定网格到光团:写 filesDir/roommesh/<id>.json
         val n = SpatialMeshManager.saveToMemory(context, mid)
         // 更新 Memory.roomMesh 字段并落盘
@@ -1365,22 +1414,21 @@ fun HomeStage() {
         }
     }
     DockControl.debugRecordRoomToLastOrb = {
+        // 1) 注入假房间(模拟扫描到网格)
+        val add = scene.entityAdder()
+        if (add != null) SpatialMeshManager.injectFakeRoomForTest(add)
+        // 2) 走 finishScan 真实逻辑。
+        //    如果场景里有自己的光团 → 绑定到它(旧路径)
+        //    如果没有 → targetMemoryId 保持 null,触发"新建光团"模式(dock 入口)
         val last = MemoryListState.memories.lastOrNull { it.isMine() }
-        if (last == null) {
-            android.util.Log.w("liuguang", "MESH: no own orb to record into")
-        } else {
-            // 1) 注入假房间(模拟扫描到网格)
-            val add = scene.entityAdder()
-            if (add != null) SpatialMeshManager.injectFakeRoomForTest(add)
-            // 2) 走 finishScan 真实逻辑:保存 + 绑定 + 上传
-            SpatialScanState.targetMemoryId.value = last.id
-            SpatialMeshControl.finishScan?.invoke()
-            android.util.Log.i(
-                "liuguang",
-                "MESH: end-to-end record into ${last.id} done, " +
-                    "roomMesh=${MemoryListState.memories.firstOrNull { it.id == last.id }?.roomMesh}",
-            )
-        }
+        SpatialScanState.targetMemoryId.value = last?.id
+        SpatialMeshControl.finishScan?.invoke()
+        val newId = SpatialScanState.targetMemoryId.value
+        android.util.Log.i(
+            "liuguang",
+            "MESH: end-to-end record done, target=$newId " +
+                "roomMesh=${newId?.let { id -> MemoryListState.memories.firstOrNull { it.id == id }?.roomMesh }}",
+        )
     }
 
     DockControl.debugRayCastCloseBtn = {
@@ -2498,6 +2546,34 @@ fun SpatialDockContent(modifier: Modifier = Modifier) {
                     Box(
                         modifier = Modifier.size(22.dp, 2.5.dp)
                             .clip(RoundedCornerShape(2.dp)).background(authInk)
+                    )
+                }
+            }
+
+            DockDivider()
+
+            // ---- 记录空间(空间重建)----
+            //
+            // 用户需求:「记录空间要和我的、新建是同一个窗口(工具球)」。
+            // 图标:一个带"扫描环"的立方体 —— 表示"把空间扫下来存住"。
+            DockItem(label = "记录空间", onClick = { DockControl.debugRecordSpace?.invoke() }) {
+                Box(modifier = Modifier.size(46.dp), contentAlignment = Alignment.Center) {
+                    Box(
+                        modifier = Modifier.size(44.dp).clip(RoundedCornerShape(22.dp))
+                            .background(
+                                Brush.radialGradient(
+                                    listOf(Color(0x1FFFFFFF), Color(0x00FFFFFF))
+                                )
+                            ),
+                    )
+                    // 立方体 + 外圈扫描环,表达"空间重建"
+                    Box(
+                        modifier = Modifier.size(22.dp).clip(RoundedCornerShape(5.dp))
+                            .border(1.5.dp, authInk, RoundedCornerShape(5.dp))
+                    )
+                    Box(
+                        modifier = Modifier.size(30.dp).clip(RoundedCornerShape(15.dp))
+                            .border(1.dp, authInk.copy(alpha = 0.5f), RoundedCornerShape(15.dp))
                     )
                 }
             }
@@ -4776,10 +4852,11 @@ internal class LightClusterScene {
         titleText: String, contentText: String, nameText: String,
         image: String?, audio: String?, model: String?, video: String?,
         isPublic: Boolean = false,
+        idOverride: String? = null,
     ) {
         val add = addEntity ?: return
         val now = System.currentTimeMillis()
-        val id = "u" + (now % 100000)
+        val id = idOverride ?: ("u" + (now % 100000))
         val title = titleText
         val quote = contentText
         val name = nameText

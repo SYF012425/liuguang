@@ -1673,6 +1673,23 @@ private fun MemoryManageRow(
                 )
             }
 
+            // 已记录空间标签(空间重建:roomMesh 非空)
+            // 用户需求:「记录完之后在我的里面还可以看见我记录的空间」
+            if (memory.roomMesh != null) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0x1F3E6E8C))
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                ) {
+                    Text(
+                        text = "已记录空间",
+                        fontSize = 13.sp,
+                        color = Color(0xFF2E5678),
+                    )
+                }
+            }
+
             Spacer(modifier = Modifier.weight(1f))
 
             // 三个管理操作
