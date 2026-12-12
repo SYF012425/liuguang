@@ -485,6 +485,11 @@ internal object DockControl {
      * 模拟器射线点不到 3D 实体,真机"点暂停"没法在这里复现。
      */
     var debugTestPlayButton: (() -> Unit)? = null
+    /**
+     * 调试专用:用当前账号建一个**公开**光团并上传云端。
+     * 用于验证「A 设为公开的光团,B 登录后能不能看到」。
+     */
+    var debugMakePublicOrb: (() -> Unit)? = null
 }
 
 // 注:工具条已改为 WindowContainer("dock_window") 实现,
@@ -522,9 +527,13 @@ fun HomeStage() {
     //    所以这里立即返回 null 表示"已受理",真正的结果通过 AuthState.error
     //    和 AuthState.currentUser 异步回填,界面会自己重组。
     //
-    // ⚠️ 内置演示账号 cs/123456:
-    //    服务器上可能还没有这个账号。首次登录失败时自动注册一次 ——
+    // ⚠️ 内置演示账号:
+    //    服务器上可能还没有这些账号。首次登录失败时自动注册一次 ——
     //    演示现场不会因为"忘了先注册"而卡住。
+    //
+    //    注意:必须检查**整个内置账号列表**,不能只认 cs。
+    //    之前写死 cs,导致新加的 test 账号登录失败时不会自动注册,
+    //    表现就是「test / 123456 提示用户名或密码不正确」。
     AuthControl.login = { n, p ->
         AuthState.pending.value = true
         AuthState.error.value = null
@@ -534,8 +543,9 @@ fun HomeStage() {
                 AuthState.currentUser.value = n
                 AuthState.error.value = null
                 AuthState.pending.value = false
-            } else if (n == AuthStore.BUILTIN_USER && p == AuthStore.BUILTIN_PASS) {
-                // 演示账号在服务器上还不存在 → 自动注册
+            } else if (AuthStore.builtinAccounts.any { it.first == n && it.second == p }) {
+                // 内置演示账号在服务器上还不存在 → 自动注册
+                android.util.Log.i("liuguang", "builtin $n not in cloud, auto-register")
                 CloudApi.register(context, n, p) { regErr ->
                     if (regErr == null) {
                         AuthStore.saveUserLocally(context, n)
@@ -785,6 +795,23 @@ fun HomeStage() {
                 )
             }
         }
+    }
+
+    DockControl.debugMakePublicOrb = {
+        // 用当前登录账号建一个公开光团。
+        // isPublic=true 会让 createMemory 里自动调 CloudApi.shareMemory 上传。
+        val me = AuthState.currentUser.value ?: "unknown"
+        scene.createMemory(
+            titleText = "公开测试光团",
+            contentText = "这条应该能被另一个账号看到",
+            nameText = "$me 的公开光团",
+            image = null, audio = null, model = null, video = null,
+            isPublic = true,
+        )
+        android.util.Log.i(
+            "liuguang",
+            "DEBUG_MAKE_PUBLIC_ORB: created public orb by user=$me",
+        )
     }
 
     // ---- 「我的」页里的光团管理动作 ----

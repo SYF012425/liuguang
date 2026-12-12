@@ -160,6 +160,18 @@ class LaunchActivity : SpatialLaunchActivity() {
                     android.util.Log.i("liuguang", "DEBUG_TEST_PLAY_BTN received")
                     com.liuguang.space.content.DockControl.debugTestPlayButton?.invoke()
                 }
+                "com.liuguang.DEBUG_MAKE_PUBLIC_ORB" -> {
+                    // 调试专用:用当前账号建一个**公开**光团并上传云端。
+                    //
+                    // 用途:验证「A 设为公开的光团,B 登录后能不能看到」。
+                    // 需要两个账号配合:
+                    //   1. 用 cs 登录 → 这条广播建公开光团 → 上传云端
+                    //   2. 退出 → 用 test 登录 → 看能不能拉到
+                    //
+                    // 用法:adb shell am broadcast -a com.liuguang.DEBUG_MAKE_PUBLIC_ORB
+                    android.util.Log.i("liuguang", "DEBUG_MAKE_PUBLIC_ORB received")
+                    com.liuguang.space.content.DockControl.debugMakePublicOrb?.invoke()
+                }
             }
         }
     }
@@ -246,6 +258,11 @@ class LaunchActivity : SpatialLaunchActivity() {
         registerReceiver(
             debugReceiver,
             IntentFilter("com.liuguang.DEBUG_TEST_PLAY_BTN"),
+            Context.RECEIVER_EXPORTED,
+        )
+        registerReceiver(
+            debugReceiver,
+            IntentFilter("com.liuguang.DEBUG_MAKE_PUBLIC_ORB"),
             Context.RECEIVER_EXPORTED,
         )
     }
