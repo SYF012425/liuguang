@@ -39,6 +39,18 @@ class LaunchActivity : SpatialLaunchActivity() {
                     android.util.Log.i("liuguang", "DEBUG_DOCK broadcast received")
                     com.liuguang.space.content.DockControl.debugShow?.invoke()
                 }
+                "com.liuguang.DEBUG_MINIMIZE_AUTH" -> {
+                    // 调试专用:模拟「最小化」登录窗口。
+                    //
+                    // ⚠️ 和 DEBUG_CLOSE_AUTH 是两条完全不同的路径:
+                    //   DEBUG_CLOSE_AUTH    → closeWindowContainer  → 窗口销毁 → onDispose
+                    //   DEBUG_MINIMIZE_AUTH → minimizeWindowContainer → 窗口离场 → isOnstage
+                    // 两者都要回退到 LINK START 确认页,必须分别验证。
+                    //
+                    // 用法:adb shell am broadcast -a com.liuguang.DEBUG_MINIMIZE_AUTH
+                    android.util.Log.i("liuguang", "DEBUG_MINIMIZE_AUTH received")
+                    com.liuguang.space.content.AuthControl.minimizeWindow?.invoke()
+                }
                 "com.liuguang.DEBUG_CLOSE_AUTH" -> {
                     // 调试专用:模拟"用户点标题栏 ✕ 关掉登录窗口"。
                     //
@@ -278,31 +290,31 @@ class LaunchActivity : SpatialLaunchActivity() {
         super.onCreate(savedInstanceState)
         // 把启动函数暴露给全局,新建窗口点"照片"时调用
         PhotoPickerLauncher.launch = { pickPhoto.launch("image/*") }
-        // 手部追踪运行时权限(2026-12-13,为真机测试加)
+        // ══════════════════════════════════════════════════════════════
+        // ⚠️ 这里**故意不申请** HAND_TRACKING 运行时权限(2026-12-13 移除)
         //
-        // ⚠️ 这里只申请**手部追踪**这一项,和"手势点击"无关:
-        //   · 手势点击/捏合(Poke / DirectPinch / GazePinch)
-        //     由 detectSpatialPointerEvent 直接提供,**不需要权限**
-        //     —— 本项目的点击/拖动/缩放已经全部支持,手柄和手指都能用。
-        //   · 这个权限是"读取手部关节坐标"用的(画虚拟手、指尖精确碰撞)
-        //     本项目暂时没用到,但先申请好,真机上想补功能时不用重装。
+        //   昨晚为了"以防将来到需要读手部关节"而加了运行时申请,
+        //   结果真机/模拟器上弹出一个系统权限框:
         //
-        // 重要:**申请失败不影响 App 任何功能**。
-        //   用户拒绝 → 手势点击照样能用,只是读不到关节数据。
-        //   所以这里不阻塞、不提示、失败也静默继续。
-        runCatching {
-            val perm = "com.picovr.permission.HAND_TRACKING"
-            if (androidx.core.content.ContextCompat.checkSelfPermission(this, perm)
-                != android.content.pm.PackageManager.PERMISSION_GRANTED
-            ) {
-                androidx.core.app.ActivityCompat.requestPermissions(this, arrayOf(perm), 1001)
-                android.util.Log.i("liuguang", "requested HAND_TRACKING permission")
-            } else {
-                android.util.Log.i("liuguang", "HAND_TRACKING permission already granted")
-            }
-        }.onFailure {
-            android.util.Log.w("liuguang", "HAND_TRACKING request skipped: ${it.message}")
-        }
+        //      允许"留光"获取你的手势实时追踪数据?
+        //      [不允许]  [允许]
+        //
+        //   这个框**盖住了登录窗口**,而且模拟器的 input tap 点不动它
+        //   (系统弹窗在 3D 里点不动,本项目已知限制)。
+        //   等于用户一进 App 就被一个点不掉的框挡住 —— 演示直接废掉。
+        //
+        //   最重要的是:**这个权限对手势交互毫无必要**。
+        //   官方文档明确区分:
+        //     · 手势点击/捏合(Poke / DirectPinch / GazePinch)
+        //       → 由 detectSpatialPointerEvent 提供,**不需要权限**
+        //       → 本项目的点击/拖动/缩放已经全部支持
+        //     · 读取手部关节坐标(画虚拟手、指尖精确碰撞)
+        //       → 才需要这个权限,而本项目没用到
+        //
+        //   所以正确做法是:让用户在需要时**自己**去申请,而不是启动就弹。
+        //   Manifest 里的 <uses-permission> 保留着(声明不等于申请,不会弹框),
+        //   以后要读关节数据时再在具体功能点加运行时申请即可。
+        // ══════════════════════════════════════════════════════════════
         registerReceiver(
             debugReceiver,
             IntentFilter("com.liuguang.DEBUG_CONFIRM"),
@@ -311,6 +323,11 @@ class LaunchActivity : SpatialLaunchActivity() {
         registerReceiver(
             debugReceiver,
             IntentFilter("com.liuguang.DEBUG_DOCK"),
+            Context.RECEIVER_EXPORTED,
+        )
+        registerReceiver(
+            debugReceiver,
+            IntentFilter("com.liuguang.DEBUG_MINIMIZE_AUTH"),
             Context.RECEIVER_EXPORTED,
         )
         registerReceiver(

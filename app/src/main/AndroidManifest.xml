@@ -16,28 +16,32 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!--
         ══════════════════════════════════════════════════════════════════
-        手部追踪权限(2026-12-13 加,为 12/13 真机测试)
+        ⚠️ 关于 HAND_TRACKING 权限:**故意不声明**(2026-12-13 移除)
 
-        为什么要声明:
-          用户问「能不能用手指直接交互,还是只能用手柄」。
-          官方文档(《tracking_hand-tracking》)明确:
-            "The app must first request the com.picovr.permission.HAND_TRACKING
-             permission. The app can only access the user's hand data after
-             obtaining user authorization."
-          这是个 **runtime permission**,必须在运行时动态申请,光写 manifest 不够。
+        昨晚曾加过:
+            <uses-permission android:name="com.picovr.permission.HAND_TRACKING" />
+        本意是"将来到需要读手部关节时不用重装",结果带来两个问题:
 
-        ⚠️ 重要区分(别搞混):
-          · **手势点击/捏合交互**(Poke / DirectPinch / GazePinch)
-            → 走 detectSpatialPointerEvent,**不需要**这个权限
-            → 本项目的点击/拖动/缩放已经全部支持,手柄和手势都能用
-          · **读取手部关节坐标**(自己画虚拟手、做指尖精确碰撞)
-            → 需要这个权限
-            → 本项目目前没用到,但先声明+申请,避免真机上想调试时来不及
+          1) 加上运行时申请后,一进 App 就弹出系统权限框
+             ("允许'留光'获取你的手势实时追踪数据?"),
+             **盖住了登录窗口**,而且模拟器/真机上很难点掉 ——
+             演示直接废掉。
+          2) 它对手势交互**毫无必要**。
 
-        声明它不会影响手柄操作:手柄射线是 RayBasedPinch,和手部追踪完全独立。
+        官方文档明确区分两件事:
+          · 手势点击/捏合(Poke / DirectPinch / GazePinch)
+            → 由 detectSpatialPointerEvent 提供,**不需要任何权限**
+            → 本项目的点击/拖动/缩放已全部支持,手柄和手指都能用
+          · 读取手部关节坐标(画虚拟手、指尖精确碰撞)
+            → 才需要 HAND_TRACKING 权限
+            → 本项目**没有用到**
+
+        所以现在两个地方都不加:manifest 不声明、代码不申请。
+        将来真要做"虚拟手"这类功能时,再在具体功能入口处加即可
+        (那时用户已经理解为什么需要,不会觉得是被偷袭)。
         ══════════════════════════════════════════════════════════════════
     -->
-    <uses-permission android:name="com.picovr.permission.HAND_TRACKING" />
+    <!-- 手部追踪权限:暂时不需要,见上方说明 -->
     <application
         android:networkSecurityConfig="@xml/network_security_config"
         android:dataExtractionRules="@xml/data_extraction_rules"

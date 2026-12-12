@@ -81,46 +81,96 @@ private val authCardBorder = Color(0x1A1F2A33)
 @Composable
 fun AuthWindowContent() {
     // ══════════════════════════════════════════════════════════════
-    // 用户点标题栏 ✕ 关掉登录窗口时,要回到「进入空间」确认页
+    // 登录窗口「关闭」或「最小化」时,都要回到 LINK START 确认页
     //
-    // 用户反馈:
-    //   「进入空间之后把登录窗口关了就什么都没有了,
-    //     我希望关了之后回退到进入空间窗口」
+    // 用户反馈两轮:
+    //   1) 「进入空间之后把登录窗口关了就什么都没有了」
+    //   2) 「最小化登录窗口也要回弹 link 页面」
     //
-    // 为什么会出现"什么都没有":
-    //   点「登录」时 IntroControl.loginInstead 做了:
-    //     1) intro.confirm()   → 开场结束,IntroState 被 reset
-    //     2) showLogin = true  → Stage 让出输入
-    //     3) openWindowContainer("auth_window")
-    //   用户手动关窗口只走了系统那一步,**没人把状态收回来**:
-    //     开场已结束 → HUD / LINK START 面板都不显示,屏幕上就空了。
+    // ⚠️ 关键:**「关闭」和「最小化」是两种不同的窗口行为**,必须分别处理
     //
-    // ⚠️ 为什么用 DisposableEffect.onDispose 而不是 isOnstage 监听:
-    //   实测 isOnstage 这条路**回调一次都没触发**(logcat 里没有日志)。
-    //   原因是 closeWindowContainer 会把窗口的 Compose 组合直接销毁,
-    //   LaunchedEffect 来不及跑完就被取消。
-    //   onDispose 则是 Compose 保证会在"离开组合"时执行的钩子,
-    //   窗口销毁时一定会走到,是最可靠的信号。
+    //   | 操作 | 窗口表现 | Compose 组合 | 该用哪个钩子 |
+    //   |---|---|---|---|
+    //   | 关闭(✕)   | 窗口销毁 | **被销毁** → onDispose 触发 | DisposableEffect.onDispose |
+    //   | 最小化     | 窗口离场 | **仍存在**,只是 isOnstage=false | isOnstage 监听 |
     //
-    // ⚠️ 必须判断"是不是真的被用户关掉":
-    //   onDispose 在"登录成功 → HomeStage 主动关窗口"时也会触发。
-    //   那种情况 currentUser 已经不是 null,所以用登录态把它排除掉。
+    //   我第一版只用 isOnstage 监听「关闭」,结果一次都没触发 ——
+    //   因为关闭是销毁,不是离场。
+    //   第二版只用 onDispose 处理「关闭」,最小化又不触发 ——
+    //   因为最小化只是离场,组合还在。
+    //   **两种都要写。**
+    //
+    // ⚠️ 必须判断「是不是用户真的离开了」:
+    //   · onDispose 在「登录成功 → HomeStage 主动关窗口」时也会触发
+    //   · isOnstage 变 false 在「登录成功关窗口」时也会发生
+    //   两种情况 currentUser 都已不是 null,用登录态把它们排除掉。
     // ══════════════════════════════════════════════════════════════
+
+    /** 回退到 LINK START 确认页的统一动作(关闭/最小化共用) */
+    fun backToConfirmPage(reason: String) {
+        // 只在还没登录时回退 —— 登录成功那条路径由 HomeStage 自己处理,
+        // 两处都动会重复触发,导致窗口闪一下又被打开。
+        if (AuthState.currentUser.value != null) return
+        android.util.Log.i("liuguang", "auth_window $reason -> back to confirm page")
+        AuthState.showLogin.value = false
+        AuthState.showRegister.value = false
+        AuthState.error.value = null
+        AuthState.pending.value = false
+        // 回到 LINK START 确认页(不重播隧道动画)
+        IntroControl.showConfirmPage?.invoke()
+    }
+
+    // ---- 路径 1:最小化 ----
+    //
+    // ══════════════════════════════════════════════════════════════
+    // ⚠️ 这里试错了两次,最后换了思路(2026-12-13)
+    //
+    //   目标:用户把登录窗口**最小化**时,回退到 LINK START 确认页。
+    //
+    //   试过但**失败**的两个 API(实测日志为证):
+    //     · isOnstage —— 官方定义"相机能看到整个容器、未被遮挡"
+    //       最小化后窗口仍在视野内 → 一直是 true
+    //     · isSighted —— 官方定义"容器任何部分在 FOV 内"
+    //       最小化后窗口还在视野里 → 一直是 true
+    //   实测:
+    //     isSighted=true everSighted=false
+    //     minimize auth_window -> true     ← API 说成功了
+    //     (之后没有任何可见性状态变化)
+    //
+    //   结论:**SDK 6.3.4 没有暴露"最小化"这个状态**。
+    //   它不是"看不见",而是"系统把你收进了一个条幅/图标里",
+    //   两个可见性 API 都只描述"看得见多少",管不到这件事。
+    //
+    //   ✔ 最终方案(不检测,改为不依赖检测):
+    //     在用户点「登录」时,**不要**让 LINK START 面板消失 ——
+    //     让它留在场景里当背景(见 HomeStage 的 loginInstead)。
+    //     这样用户最小化登录窗口后,自然就看到背后的 LINK START,
+    //     不需要任何最小化检测。检测不到的东西就别依赖它。
+    //
+    //   下面这两个监听保留着,但只做日志 + 兜底:
+    //   万一某个 OS 版本真的让 isSighted 变 false,也能触发回退。
+    // ══════════════════════════════════════════════════════════════
+    val containerState = LocalSpatialContainerStateManager.current
+    val sighted by containerState.isSighted
+    var everSighted by remember { mutableStateOf(false) }
+    LaunchedEffect(sighted) {
+        android.util.Log.i(
+            "liuguang",
+            "auth_window isSighted=$sighted everSighted=$everSighted",
+        )
+        if (sighted) {
+            everSighted = true
+        } else if (everSighted) {
+            // 某些 OS 版本最小化后可能真的看不见 —— 那就回退
+            backToConfirmPage("no longer sighted")
+        }
+    }
+
+    // ---- 路径 2:关闭(窗口销毁) ----
     DisposableEffect(Unit) {
         onDispose {
-            // 只在"窗口消失时仍然没登录"才回退 —— 那就是用户主动关的
-            if (AuthState.currentUser.value == null) {
-                android.util.Log.i(
-                    "liuguang",
-                    "auth_window disposed (user closed) -> back to confirm page",
-                )
-                AuthState.showLogin.value = false
-                AuthState.showRegister.value = false
-                AuthState.error.value = null
-                AuthState.pending.value = false
-                // 回到 LINK START 确认页(不重播隧道动画)
-                IntroControl.showConfirmPage?.invoke()
-            }
+            android.util.Log.i("liuguang", "auth_window onDispose fired")
+            backToConfirmPage("disposed (closed)")
         }
     }
 

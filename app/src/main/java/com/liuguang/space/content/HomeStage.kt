@@ -698,6 +698,16 @@ fun HomeStage() {
     AuthControl.closeWindow = {
         navigator.closeWindowContainer("auth_window")
     }
+    // 调试:模拟用户**最小化**登录窗口
+    //
+    // 和 closeWindow 的差别(两条路要分别验证):
+    //   closeWindow    → 窗口销毁,走 AuthUi 的 DisposableEffect.onDispose
+    //   minimizeWindow → 窗口离场,走 AuthUi 的 isOnstage 监听
+    // 两条都应该回退到 LINK START,但触发机制完全不同。
+    AuthControl.minimizeWindow = {
+        val ok = navigator.minimizeWindowContainer("auth_window")
+        android.util.Log.i("liuguang", "minimize auth_window -> $ok")
+    }
     // 登录/注册页之间切换:**只切状态,不动窗口**。
     //
     // 原来这里是 close 一个窗口 + open 另一个窗口,每次都要走一遍
@@ -845,16 +855,40 @@ fun HomeStage() {
     }
     // 调试:直接用按钮中心坐标验证命中判定(模拟器射线测不了)
     IntroControl.debugTestConfirmHit = { intro.debugTestConfirmHit() }
-    // 未登录时的「登录」按钮:收掉开场 + 弹登录窗口。
-    // 注意:**只有用户主动点这个按钮,登录窗口才出现**。
-    // 不要在"开场结束"时自动弹 —— 用户明确反馈过"我没点登录,登录界面就出来了"。
+    // 未登录时的「登录」按钮:弹登录窗口,**但让 LINK START 留在背后**
+    //
+    // ══════════════════════════════════════════════════════════════
+    // ⚠️ 关键改动(2026-12-13):不再调用 intro.confirm()
+    //
+    //   用户反馈两轮:
+    //     1) 「进入空间之后把登录窗口关了就什么都没有了」
+    //     2) 「最小化登录窗口也要回弹 link 页面」
+    //
+    //   第一次修:监听到窗口关闭/最小化再调 showConfirmPage 把面板找回来。
+    //   但「最小化」这个事件**SDK 根本没暴露** —— 实测:
+    //     · isOnstage 最小化后仍是 true
+    //     · isSighted 最小化后仍是 true
+    //   两条路都不通,因为最小化不是"看不见",是"被系统收起来了"。
+    //
+    //   ✔ 最终思路:与其检测到再补救,**不如一开始就不让它消失**。
+    //     点「登录」时**不结束开场**(不调 intro.confirm()),
+    //     只把 HUD 保持在确认页状态,然后把登录窗口叠在上面。
+    //     这样用户:
+    //       · 关窗口 → 背后就是 LINK START(不需要任何检测)✓
+    //       · 最小化 → 背后还是 LINK START                    ✓
+    //
+    //   代价:开场导演的 active 保持 true,主循环仍在 tick。
+    //   但 tick 在 awaitingConfirm 状态下只做轻微刷新,开销可忽略;
+    //   而且这本来就是"停在确认页"的正常状态。
+    // ══════════════════════════════════════════════════════════════
     IntroControl.loginInstead = {
-        // 先取局部引用再调:intro.confirm() 内部可能清理全局回调,
-        // 顺序颠倒会出现"收掉了开场但窗口没弹"。
         val nav = navigator
         // 未登录点「登录」:场景里不能有光团(隐私)
         scene.leaveScene()
-        intro.confirm()
+        // ★ 不调 intro.confirm(),改为调 showConfirmPage():
+        //   后者把 HUD/光团定到"确认页姿势"但**不结束开场**,
+        //   面板会一直留在场景里。
+        intro.showConfirmPage()
         // 标记登录态:让 Stage 让出输入(否则登录窗口点不动)
         AuthState.showLogin.value = true
         nav.openWindowContainer("auth_window")
@@ -879,7 +913,8 @@ fun HomeStage() {
         IntroControl.loginInstead = {
             val nav = navigator
             scene.leaveScene()
-            intro.confirm()
+            // 和上面那份保持一致:不结束开场,只定格到确认页
+            intro.showConfirmPage()
             AuthState.showLogin.value = true
             nav.openWindowContainer("auth_window")
         }

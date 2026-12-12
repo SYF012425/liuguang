@@ -220,6 +220,15 @@ internal object AuthControl {
      * 这条回调只是让模拟器能触发同一条路径(射线点不到窗口内控件)。
      */
     var closeWindow: (() -> Unit)? = null
+    /**
+     * 最小化认证窗口(调试用)。
+     *
+     * 和 [closeWindow] 的区别:
+     *   closeWindow   → 窗口**销毁**,走 onDispose
+     *   这个          → 窗口**离场**,走 isOnstage 监听
+     * 两条路都要回退到确认页,但触发机制完全不同,必须分别验证。
+     */
+    var minimizeWindow: (() -> Unit)? = null
 }
 
 /**
