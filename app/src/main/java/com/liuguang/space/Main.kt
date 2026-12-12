@@ -95,7 +95,7 @@ fun mainApp(scope: SpatialAppScope) =
                 }
             }
         }
-        // 长按光团弹出的菜单(修改内容 / 重命名 / 删除)
+        // 长按光团弹出的菜单(修改内容 / 重命名 / 记录空间 / 删除)
         WindowContainer(
             id = "menu_window",
             resizeType = ContainerResizeType.ContentSize,
@@ -104,11 +104,13 @@ fun mainApp(scope: SpatialAppScope) =
             PicoTheme {
                 Box(
                     modifier = Modifier
-                        // 内容:标题 + 状态行 + 三个按钮 + 间距,原来 maxHeight 360 偏紧,
-                        // 给到 480 留足余量(内容本身也有滚动兜底)
+                        // 内容:标题 + 状态行 + 四个按钮 + 间距。
+                        // 之前只有三个按钮时 maxHeight 480 够用,现在多了
+                        // 「记录这个空间」,四个按钮 + 标题 + 状态行需要约 520dp,
+                        // 提到 600 留足余量(内容本身也有滚动兜底)。
                         .windowConstraints(
                             minWidth = 340.dp, minHeight = 300.dp,
-                            maxWidth = 460.dp, maxHeight = 480.dp,
+                            maxWidth = 460.dp, maxHeight = 600.dp,
                         )
                         .clip(RoundedCornerShape(28.dp))
                         .backgroundMaterial(enable = true, style = Material.Regular),

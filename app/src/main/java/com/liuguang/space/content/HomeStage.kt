@@ -3067,7 +3067,7 @@ fun MenuWindowContent() {
         ) {
             Text(text = "修改内容", fontSize = 22.sp, color = Color.White)
         }
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
         // ---- 重命名:只改名字 ----
         Button(
@@ -3076,7 +3076,7 @@ fun MenuWindowContent() {
         ) {
             Text(text = "重命名", fontSize = 22.sp, color = Color.White)
         }
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
         // ---- 记录这个空间(空间重建)----
         //
@@ -3101,7 +3101,7 @@ fun MenuWindowContent() {
                 color = Color.White,
             )
         }
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
         // ---- 删除 ----
         Button(
