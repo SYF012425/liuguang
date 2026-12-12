@@ -785,7 +785,19 @@ fun HomeStage() {
             "intro active=${IntroState.active.value} -> refresh cluster visibility",
         )
     }
+    // 开场导演(黑场 / 光之隧道 / 光团飞入 / HUD / 音效)
+    //
+    // ⚠️ 必须声明在下面的登录 LaunchedEffect **之前**:
+    //    登录成功时要调 intro.finishForLogin() 收掉 HUD,
+    //    Kotlin 的局部变量作用域按声明顺序,放后面会编译不过。
+    val intro = remember { IntroDirector(context) }
+
     // 登录/注册成功后:装载这个账号的存档、显示光团、关掉认证窗口
+    //
+    // ⚠️ 注意:这个 effect 必须放在 `val intro = remember { IntroDirector(...) }` **之后**,
+    //    因为下面要调 intro.finishForLogin()。Kotlin 的局部变量作用域是按声明顺序的,
+    //    放前面会编译不过(Unresolved reference: intro)。
+    //    历史上一度放在前面(那时不需要 intro),这次修 bug 时往下挪的。
     LaunchedEffect(AuthState.currentUser.value) {
         val user = AuthState.currentUser.value
         if (user != null) {
@@ -800,6 +812,24 @@ fun HomeStage() {
             //    如果那时 sceneEntered 还是 false,刚建好的光团会被判成"不该显示",
             //    虽然紧接着 enterScene() 会再刷一次,但中间多一次无效的翻转,
             //    而且日志容易看混。先翻开关再装配,一次到位。
+            // ══════════════════════════════════════════════════════════
+            // ⚠️ 登录成功后**必须真正结束开场**(2026-12-13 修复)
+            //
+            //   上一版为了"最小化登录窗口后能看见 LINK START",
+            //   把 loginInstead 里的 intro.confirm() 换成了
+            //   intro.showConfirmPage()(只定格,不结束)。
+            //
+            //   结果出了个更严重的问题:
+            //     用户登录成功进入场景,**LINK START 面板一直挂着不消失**,
+            //     挡在场景中间,光团/窗口都被它挡着。
+            //   因为"结束开场"这件事原来只在 confirm() 里做,
+            //   而 confirm() 被我们拿掉了,就再也没人做了。
+            //
+            //   修法:登录成功这条路径上显式收掉开场。
+            //   这里的语义也很清楚:**登录完成 = 确认页使命结束**,
+            //   该把面板收起来,让用户看到真正的场景。
+            // ══════════════════════════════════════════════════════════
+            intro.finishForLogin()
             scene.enterScene()
             scene.reloadMemoriesForUser(context)
             // 只在这里关一次。登录按钮的 onClick 里不再调 closeWindowContainer,
@@ -819,8 +849,6 @@ fun HomeStage() {
     }
     // 窗口被关掉时同步关闭场景内容(见 MemoryWindowContent 里的监听)
     MemoryState.followClose = { id -> scene.closeContentById(id) }
-    // 开场导演(黑场 / 光之隧道 / 光团飞入 / HUD / 音效)
-    val intro = remember { IntroDirector(context) }
     // ══════════════════════════════════════════════════════════════
     // 光团可见性的唯一真相:scene.enterScene() / scene.leaveScene()
     //

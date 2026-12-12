@@ -148,6 +148,14 @@ internal object IntroState {
     val awaitingConfirm = mutableStateOf(false)
 
     /**
+     * 抑制"回退到确认页"的标记(2026-12-13)。
+     *
+     * 登录成功收掉开场时置 true,让 AuthUi 窗口销毁的回调
+     * **不要**顺手把确认页又拉回来。下一帧自动复位。
+     */
+    var suppressConfirmFallback: Boolean = false
+
+    /**
      * 强制回到干净状态。
      *
      * ⚠️ 这是「返回主界面后卡死」的根因修复。
@@ -894,6 +902,48 @@ internal class IntroDirector(private val context: Context) {
      * 和 [replay] 的区别:replay 是真从头播一遍(设置里的「立即重播」用),
      * 这个是直接定格到确认画面。
      */
+    /**
+     * 登录成功后收掉开场(2026-12-13 新增)。
+     *
+     * ══════════════════════════════════════════════════════════════
+     * 为什么需要这个,而不是直接用 end():
+     *
+     *   上一版为了修「最小化登录窗口后画面空白」,
+     *   把 loginInstead 里的 confirm() 换成了 showConfirmPage()
+     *   (只把画面定格到确认页,**不结束开场**)。
+     *
+     *   于是又冒出一个新问题:
+     *     用户登录成功进场景后,**LINK START 面板一直挂着不消失**,
+     *     挡在场景中间,光团和窗口全被它挡住。
+     *   因为"结束开场"只在 end() 里做,而我们把那次调用拿掉了。
+     *
+     *   现在补上:登录成功 = 确认页可以收尾了,显式结束开场。
+     *
+     * 为什么不直接调 end():
+     *   end() 会做一堆副作用 —— markSeen、淡出音效、fx.stop()、
+     *   IntroState.reset() 等等,大部分是对的,但它**没有**任何
+     *   "不要因为窗口关闭又弹回确认页"的保护。
+     *   而 HomeStage 那边关 auth_window 会触发 AuthUi 的 onDispose,
+     *   进而调 IntroControl.showConfirmPage —— 如果顺序不对,
+     *   刚收掉的开场又被拉回确认页。
+     *
+     *   所以这里先给一个"正在登录"的标记,让 AuthUi 的回退逻辑跳过。
+     *   标记在下一帧自动清掉,不影响后续正常流程。
+     * ══════════════════════════════════════════════════════════════
+     */
+    fun finishForLogin() {
+        if (!active) return
+        // 先打标记:接下来关 auth_window 时,AuthUi 不要回退确认页
+        IntroState.suppressConfirmFallback = true
+        android.util.Log.i("liuguang", "intro finishForLogin: hide HUD, end intro")
+        end()
+        // end() 内部会 clear 掉一些状态,这里保证标记也被复位
+        // (用 post 推到下一帧,让 AuthUi 的 onDispose 先跑完)
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            IntroState.suppressConfirmFallback = false
+        }
+    }
+
     fun showConfirmPage() {
         if (active) {
             // 已经在演出中:直接把时间推到结尾并转入等待确认

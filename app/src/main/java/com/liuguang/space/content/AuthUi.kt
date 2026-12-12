@@ -111,6 +111,15 @@ fun AuthWindowContent() {
         // 只在还没登录时回退 —— 登录成功那条路径由 HomeStage 自己处理,
         // 两处都动会重复触发,导致窗口闪一下又被打开。
         if (AuthState.currentUser.value != null) return
+        // ⚠️ 登录成功流程中(IntroDirector.finishForLogin 已开始收场),
+        //    不要再把确认页拉回来 —— 否则刚收掉的 HUD 又弹出来挡场景。
+        if (IntroState.suppressConfirmFallback) {
+            android.util.Log.i(
+                "liuguang",
+                "auth_window $reason -> 跳过回退(登录流程中)",
+            )
+            return
+        }
         android.util.Log.i("liuguang", "auth_window $reason -> back to confirm page")
         AuthState.showLogin.value = false
         AuthState.showRegister.value = false

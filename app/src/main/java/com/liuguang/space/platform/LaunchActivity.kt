@@ -39,6 +39,21 @@ class LaunchActivity : SpatialLaunchActivity() {
                     android.util.Log.i("liuguang", "DEBUG_DOCK broadcast received")
                     com.liuguang.space.content.DockControl.debugShow?.invoke()
                 }
+                "com.liuguang.DEBUG_LOGIN_SUCCESS" -> {
+                    // 调试专用:模拟「登录成功」。
+                    //
+                    // 用途:验证登录成功后 LINK START 面板会被收掉
+                    // (上一版忘了收,面板一直挂在场景里挡东西)。
+                    //
+                    // 走的是和真机登录完全相同的代码路径:
+                    //   设 AuthState.currentUser → 触发 HomeStage 的 LaunchedEffect
+                    //   → intro.finishForLogin() → enterScene() → reload → 关窗口
+                    //
+                    // 用法:adb shell am broadcast -a com.liuguang.DEBUG_LOGIN_SUCCESS
+                    android.util.Log.i("liuguang", "DEBUG_LOGIN_SUCCESS received")
+                    com.liuguang.space.content.AuthStore.saveUserLocally(context ?: return, "cs")
+                    com.liuguang.space.content.AuthState.currentUser.value = "cs"
+                }
                 "com.liuguang.DEBUG_MINIMIZE_AUTH" -> {
                     // 调试专用:模拟「最小化」登录窗口。
                     //
@@ -323,6 +338,11 @@ class LaunchActivity : SpatialLaunchActivity() {
         registerReceiver(
             debugReceiver,
             IntentFilter("com.liuguang.DEBUG_DOCK"),
+            Context.RECEIVER_EXPORTED,
+        )
+        registerReceiver(
+            debugReceiver,
+            IntentFilter("com.liuguang.DEBUG_LOGIN_SUCCESS"),
             Context.RECEIVER_EXPORTED,
         )
         registerReceiver(
