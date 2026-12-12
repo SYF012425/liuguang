@@ -123,6 +123,78 @@ internal object SpatialMeshControl {
 
     /** 删除本地存档 */
     var clearSaved: (() -> Unit)? = null
+
+    /**
+     * 给某个光团录制空间:开始扫描,把结果绑定到该光团。
+     *
+     * 用户需求:「在长按里面加一个光点,点击光点就出现提示,
+     *           根据提示完成当下环境的建模,并保存」
+     *
+     * @param memoryId 目标光团 id
+     */
+    var recordForMemory: ((String) -> Unit)? = null
+
+    /** 给某个光团打开它绑定的空间(点光团里的「进入空间」) */
+    var openMemoryRoom: ((String) -> Unit)? = null
+
+    /**
+     * 引导窗口里点「保存这个空间」。
+     *
+     * 此时扫描仍在进行,用户认为"扫得差不多了",主动要求保存。
+     * 由 HomeStage 注入:把当前扫描结果绑定到 targetMemoryId 并停掉扫描。
+     */
+    var finishScan: (() -> Unit)? = null
+}
+
+/**
+ * 空间扫描的引导状态(驱动扫描引导窗口)。
+ *
+ * ══════════════════════════════════════════════════════════════════
+ * 用户需求:「点击光点就出现提示,根据提示完成当下环境的建模」
+ *
+ * 所以扫描不是静默的,而是有一个**引导流程**:
+ *   1) 打开引导窗口,提示"请环视房间一圈"
+ *   2) 用户边走边看,系统不断更新网格
+ *   3) 网格数量达到阈值(或用户点完成)→ 保存 → 绑定到光团
+ *
+ * 这个对象把这些状态暴露给 Compose 窗口:
+ *   stage        → 当前处于哪个阶段
+ *   meshCount    → 实时扫到的网格数
+ *   progress     → 估算的完成度(网格数 / 目标数)
+ * ══════════════════════════════════════════════════════════════════
+ */
+object SpatialScanState {
+    /** 扫描阶段 */
+    enum class Stage {
+        IDLE,        // 未在扫描
+        GUIDING,     // 正在引导用户环视房间
+        SAVING,      // 正在保存
+        DONE,        // 完成
+    }
+
+    /** 当前阶段 */
+    val stage = mutableStateOf(Stage.IDLE)
+
+    /** 当前正在为哪个光团录制 */
+    val targetMemoryId = mutableStateOf<String?>(null)
+
+    /** 实时扫到的网格数(由 SpatialMeshManager 同步) */
+    val meshCount = mutableStateOf(0)
+
+    /** 估算完成度 0..1 */
+    val progress = mutableStateOf(0f)
+
+    /** 是否已保存成功(用于显示结果) */
+    val savedOk = mutableStateOf(false)
+
+    /** 重置到待机 */
+    fun reset() {
+        stage.value = Stage.IDLE
+        targetMemoryId.value = null
+        meshCount.value = 0
+        progress.value = 0f
+        savedOk.value = false
+    }
 }
 
 /**
@@ -154,6 +226,24 @@ internal object SpatialMeshManager {
 
     private const val TAG = "liuguang"
     private const val FILE_NAME = "liuguang_room_mesh.json"
+
+    /** 房间网格文件所在子目录(filesDir 下) */
+    private const val ROOM_DIR = "roommesh"
+
+    /**
+     * 某个光团绑定的网格文件在本地磁盘上的路径。
+     *
+     * 约定:filesDir/roommesh/<memoryId>.json
+     * 用 memoryId 做文件名,和光团一一对应;换设备/换目录都能通过 id 找到。
+     */
+    fun fileFor(context: Context, memoryId: String): File {
+        val dir = File(context.filesDir, ROOM_DIR)
+        return File(dir, "${memoryId}.json")
+    }
+
+    /** 某个光团是否已经保存过房间网格 */
+    fun hasRoomFor(context: Context, memoryId: String): Boolean =
+        fileFor(context, memoryId).let { it.exists() && it.length() > 0 }
 
     /** 网格扫描是否在运行 */
     var running = false
@@ -313,45 +403,87 @@ internal object SpatialMeshManager {
             return 0
         }
         val snapshot = scannedMeshes.toMap()
-        // 写文件较慢(几 MB),放 IO 线程。
-        //
-        // ⚠️ 不能用 `scope?.launch`:scope 只在 start() 里创建,
-        //    如果用户没开扫描(比如模拟器 / 从存档恢复后),scope 是 null,
-        //    文件永远不会被写 —— 第一次实现就是这里漏了。
-        //    所以用独立的 CoroutineScope,和扫描生命周期解耦。
+        writeMeshesTo(context, File(context.filesDir, FILE_NAME), snapshot)
+        return snapshot.size
+    }
+
+    /**
+     * 把当前扫描到的房间**绑定到某个光团**。
+     *
+     * 用户需求:「重建完之后是一个文件,可以保存。然后在某天可以打开这个文件,
+     *           像照片、视频一样点击光团一样打开」
+     *
+     * 所以这里不是"存成全局唯一的房间",而是存成
+     * filesDir/roommesh/<memoryId>.json —— 一个光团一个文件,
+     * 这样点哪个光团就加载哪个房间。
+     *
+     * @return 保存的网格数;0 表示还没扫到东西
+     */
+    fun saveToMemory(context: Context, memoryId: String): Int {
+        if (scannedMeshes.isEmpty()) {
+            android.util.Log.w(TAG, "SpatialMesh.saveToMemory: nothing scanned yet")
+            return 0
+        }
+        val snapshot = scannedMeshes.toMap()
+        writeMeshesTo(context, fileFor(context, memoryId), snapshot)
+        return snapshot.size
+    }
+
+    /**
+     * 把当前扫描到的房间序列化成 JSON 字符串(用于上传云端)。
+     *
+     * 返回 null 表示还没扫到东西。
+     */
+    fun snapshotJson(): String? {
+        if (scannedMeshes.isEmpty()) return null
+        return serializeMeshes(scannedMeshes.toMap())
+    }
+
+    /** 把一批网格序列化成 JSON 字符串 */
+    private fun serializeMeshes(snapshot: Map<String, SavedMesh>): String {
+        val arr = JSONArray()
+        snapshot.values.forEach { m ->
+            arr.put(
+                JSONObject().apply {
+                    put("uuid", m.uuid)
+                    put("pos", m.positions.toJsonArray())
+                    put("idx", m.indices.toJsonArray())
+                    put("p", JSONArray().apply {
+                        put(m.px.toDouble()); put(m.py.toDouble()); put(m.pz.toDouble())
+                    })
+                    put("r", JSONArray().apply {
+                        put(m.rx.toDouble()); put(m.ry.toDouble()); put(m.rz.toDouble())
+                    })
+                    put("b", JSONArray().apply {
+                        put(m.boxX.toDouble()); put(m.boxY.toDouble()); put(m.boxZ.toDouble())
+                    })
+                },
+            )
+        }
+        return arr.toString()
+    }
+
+    /**
+     * 把一批网格序列化成 JSON 写到指定文件。
+     *
+     * ⚠️ 写文件用独立 CoroutineScope(不能用 `scope?.launch`,
+     *    scope 只在 start() 里创建,没开扫描时是 null,文件永远写不出来 —— 踩过)。
+     */
+    private fun writeMeshesTo(context: Context, file: File, snapshot: Map<String, SavedMesh>) {
         CoroutineScope(Dispatchers.IO + SupervisorJob()).launch {
             runCatching {
-                val arr = JSONArray()
-                snapshot.values.forEach { m ->
-                    arr.put(
-                        JSONObject().apply {
-                            put("uuid", m.uuid)
-                            put("pos", m.positions.toJsonArray())
-                            put("idx", m.indices.toJsonArray())
-                            put("p", JSONArray().apply {
-                                put(m.px.toDouble()); put(m.py.toDouble()); put(m.pz.toDouble())
-                            })
-                            put("r", JSONArray().apply {
-                                put(m.rx.toDouble()); put(m.ry.toDouble()); put(m.rz.toDouble())
-                            })
-                            put("b", JSONArray().apply {
-                                put(m.boxX.toDouble()); put(m.boxY.toDouble()); put(m.boxZ.toDouble())
-                            })
-                        },
-                    )
-                }
-                val f = File(context.filesDir, FILE_NAME)
-                f.writeText(arr.toString())
+                val json = serializeMeshes(snapshot)
+                file.parentFile?.mkdirs()
+                file.writeText(json)
                 android.util.Log.i(
                     TAG,
-                    "SpatialMesh.save: ${snapshot.size} meshes -> ${f.absolutePath} " +
-                        "(${f.length() / 1024} KB)",
+                    "SpatialMesh.write: ${snapshot.size} meshes -> ${file.absolutePath} " +
+                        "(${file.length() / 1024} KB)",
                 )
             }.onFailure {
-                android.util.Log.e(TAG, "SpatialMesh.save failed: ${it.message}")
+                android.util.Log.e(TAG, "SpatialMesh.write failed: ${it.message}")
             }
         }
-        return snapshot.size
     }
 
     /** 本地是否已经有保存好的房间 */
@@ -434,9 +566,30 @@ internal object SpatialMeshManager {
      * 不启动 MeshTrackingManager,直接读文件 → MeshModel → MeshResource。
      */
     fun loadFromDisk(context: Context, add: (Entity) -> Unit): Int {
-        val f = File(context.filesDir, FILE_NAME)
+        return loadFromFile(File(context.filesDir, FILE_NAME), add)
+    }
+
+    /**
+     * 加载**某个光团绑定**的房间网格。
+     *
+     * 点光团里的「进入空间」时调用:找到 filesDir/roommesh/<id>.json,
+     * 如果存在就重建出那个房间。
+     *
+     * @return 加载的网格数;0 表示该光团没有绑定空间(或文件缺失)
+     */
+    fun loadMemoryRoom(context: Context, memoryId: String, add: (Entity) -> Unit): Int {
+        val f = fileFor(context, memoryId)
         if (!f.exists() || f.length() == 0L) {
-            android.util.Log.i(TAG, "SpatialMesh.load: no saved room")
+            android.util.Log.i(TAG, "SpatialMesh.loadMemoryRoom: no room for $memoryId")
+            return 0
+        }
+        return loadFromFile(f, add)
+    }
+
+    /** 从指定文件重建房间(通用实现) */
+    private fun loadFromFile(f: File, add: (Entity) -> Unit): Int {
+        if (!f.exists() || f.length() == 0L) {
+            android.util.Log.i(TAG, "SpatialMesh.load: no saved room (${f.name})")
             return 0
         }
         addEntity = add
@@ -452,7 +605,7 @@ internal object SpatialMeshManager {
             } ?: return@launch
 
             val arr = runCatching { JSONArray(text) }.getOrNull() ?: return@launch
-            android.util.Log.i(TAG, "SpatialMesh.load: ${arr.length()} meshes from disk")
+            android.util.Log.i(TAG, "SpatialMesh.load: ${arr.length()} meshes from ${f.name}")
 
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
@@ -560,6 +713,60 @@ internal object SpatialMeshManager {
         }
         meshCount.value = meshEntities.size
         android.util.Log.i(TAG, "SpatialMesh: style -> $s")
+    }
+
+    // ==================================================================
+    // 手势变换(平移 / 旋转 / 缩放整个房间网格)
+    // ==================================================================
+
+    /**
+     * 目标实体是否属于房间网格(或其子实体,沿父链找)。
+     *
+     * 空间网格有多个 mesh entity,都挂在 meshRoot 下。
+     * 用户对网格做手势时,射线命中的是某个 mesh entity,
+     * 这里判断它是不是"网格的一部分"。
+     */
+    fun isMeshEntity(target: Entity): Boolean {
+        var cur: Entity? = target
+        while (cur != null) {
+            if (meshEntities.containsValue(cur)) return true
+            if (cur == meshRoot) return true
+            cur = cur.getParent()
+        }
+        return false
+    }
+
+    /**
+     * 平移整个房间网格。
+     *
+     * 用户需求:「光团也要可以打开并且可以用手势丝滑控制」
+     * 房间打开后,应该能用手势把它拖到合适位置。
+     */
+    fun translateMesh(dxPx: Float, dyPx: Float, dzPx: Float) {
+        val root = meshRoot ?: return
+        val t = root.components[TransformComponent::class.java] ?: return
+        val p = t.position
+        val f = 0.0004f
+        t.setPosition(Vector3(p.x + dxPx * f, p.y - dyPx * f, p.z + dzPx * f))
+    }
+
+    /** 缩放整个房间网格 */
+    fun scaleMesh(scaleValue: Float) {
+        val root = meshRoot ?: return
+        val t = root.components[TransformComponent::class.java] ?: return
+        val cur = t.scaleVector
+        val s = (cur.x * scaleValue).coerceIn(0.2f, 4f)
+        t.setScaleVector(Vector3(s, s, s))
+    }
+
+    /** 旋转整个房间网格(绕 Y 轴) */
+    fun rotateMesh(angleDelta: Float) {
+        val root = meshRoot ?: return
+        val t = root.components[TransformComponent::class.java] ?: return
+        // 用现有的欧拉角累加
+        val cur = t.eulerAngles
+        val next = EulerAngles(cur.pitch, cur.yaw + angleDelta, cur.roll)
+        t.setEulerAngles(next)
     }
 
     // ==================================================================
@@ -692,6 +899,8 @@ internal object SpatialMeshManager {
         meshEntities[uuid] = entity
         meshResources[uuid] = mesh
         meshCount.value = meshEntities.size
+        // 同步到扫描引导状态(驱动引导窗口的进度显示)
+        SpatialScanState.meshCount.value = meshEntities.size
     }
 
     /**

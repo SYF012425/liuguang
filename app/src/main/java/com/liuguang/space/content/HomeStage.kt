@@ -91,10 +91,12 @@ import com.liuguang.space.platform.PhotoPickerLauncher
 import com.pico.spatial.ui.foundation.gesture.detectSpatialPointerEvent
 import com.pico.spatial.ui.foundation.gesture.detectSpatialScaleGesture
 import com.pico.spatial.ui.foundation.gesture.detectSpatialTapGesture
+import com.pico.spatial.ui.foundation.gesture.detectSpatialTransformGesture
 import com.pico.spatial.ui.platform.LocalSpatialContainerStateManager
 import com.pico.spatial.ui.platform.containers.LocalSpatialNavigator
 import com.pico.spatial.ui.platform.LocalSpatialContainerStateManager
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.sin
 
 // ---- 记忆数据模型 ----
@@ -179,6 +181,25 @@ data class Memory(
      * 空字符串 = 未知(旧数据)。界面会隐藏主人胶囊,不显示假的占位名。
      */
     val owner: String = "",
+    /**
+     * 这团光绑定的"空间重建"文件。
+     *
+     * ══════════════════════════════════════════════════════════════
+     * 用户需求(2026-12-13):
+     *   「对当下的房间进行扫描,当我再次打开时就像回到了这个房间一样」
+     *   「重建完之后是一个文件,可以保存。然后在某天可以打开这个文件,
+     *     像照片、视频一样点击光团一样打开」
+     *
+     * 存的是一个**本地文件名**(不是绝对路径 —— 绝对路径换目录/换设备就失效):
+     *   · 自己的光团:filesDir/roommesh/<id>.json
+     *   · 云端拉回来的:下载后同样放到 filesDir/roommesh/<id>.json
+     *   · 只有一个文件名时,打开光团就去找这个固定目录下的同名文件
+     *
+     * null 表示这个光团没有空间重建(旧数据 / 没扫描过)。
+     * 空字符串也要当 null 处理(JSON 序列化兼容)。
+     * ══════════════════════════════════════════════════════════════
+     */
+    val roomMesh: String? = null,
 ) {
     /**
      * 展示用的主人名;null = 不知道是谁(旧数据),界面应隐藏主人胶囊。
@@ -408,6 +429,12 @@ object MenuState {
     val deleteRequested = mutableStateOf(false)
     val editRequested = mutableStateOf(false)
     val renameRequested = mutableStateOf(false)
+    /**
+     * 用户点了「记录这个空间」。
+     *
+     * 触发扫描引导流程:打开引导窗口 → 环视房间 → 保存 → 绑定到光团。
+     */
+    val recordSpaceRequested = mutableStateOf(false)
 }
 
 /**
@@ -618,6 +645,19 @@ internal object DockControl {
      * 这条命令造一个 2m×2m×2m 的假房间,证明序列化/重建/位姿还原都对。
      */
     var debugInjectFakeRoom: (() -> Unit)? = null
+    /**
+     * 调试专用:端到端验证「记录空间 → 保存绑定 → 上传」全流程。
+     *
+     * 模拟器扫描拿不到真网格(state=PAUSED),所以用假房间数据代替,
+     * 但**后续所有逻辑**(保存到 filesDir/roommesh/<id>.json、更新 roomMesh 字段、
+     * 上传云端)都是真实路径。
+     *
+     * 流程:
+     *   1) 找最后一个自己的光团
+     *   2) 注入假房间(模拟"扫到了网格")
+     *   3) 调 finishScan 逻辑:保存 + 绑定 + 上传
+     */
+    var debugRecordRoomToLastOrb: (() -> Unit)? = null
 }
 
 // 注:工具条已改为 WindowContainer("dock_window") 实现,
@@ -1189,6 +1229,109 @@ fun HomeStage() {
     SpatialMeshControl.hasSaved = { SpatialMeshManager.hasSaved(context) }
     SpatialMeshControl.clearSaved = { SpatialMeshManager.clearSaved(context) }
 
+    // ---- 给某个光团录制空间(长按菜单「记录这个空间」)----
+    //
+    // 流程:
+    //   1) 记录目标 id,重置扫描状态
+    //   2) 启动网格扫描
+    //   3) 打开引导窗口,提示环视房间
+    //   4) 用户在引导窗口点「保存」→ finishScan 里落盘 + 绑定到光团
+    SpatialMeshControl.recordForMemory = { memoryId ->
+        android.util.Log.i("liuguang", "MESH: record space for $memoryId")
+        // 先停掉可能还在跑的旧扫描,干净地重新开始
+        if (SpatialMeshManager.running) SpatialMeshManager.stop()
+        SpatialScanState.reset()
+        SpatialScanState.targetMemoryId.value = memoryId
+        SpatialScanState.stage.value = SpatialScanState.Stage.GUIDING
+        // 启动扫描
+        val ok = scene.startSpatialMesh()
+        if (!ok) {
+            android.util.Log.w("liuguang", "MESH: record failed, scene not bound")
+            SpatialScanState.stage.value = SpatialScanState.Stage.IDLE
+        }
+        // 打开引导窗口
+        runCatching { navigator.closeWindowContainer("scan_window") }
+        navigator.openWindowContainer("scan_window")
+    }
+
+    // ---- 引导窗口点「保存这个空间」----
+    SpatialMeshControl.finishScan = finishScan@{
+        val mid = SpatialScanState.targetMemoryId.value
+        if (mid == null) {
+            android.util.Log.w("liuguang", "MESH: finishScan but no target memory")
+            return@finishScan
+        }
+        SpatialScanState.stage.value = SpatialScanState.Stage.SAVING
+        // 绑定网格到光团:写 filesDir/roommesh/<id>.json
+        val n = SpatialMeshManager.saveToMemory(context, mid)
+        // 更新 Memory.roomMesh 字段并落盘
+        val idx = MemoryListState.memories.indexOfFirst { it.id == mid }
+        if (idx >= 0) {
+            val old = MemoryListState.memories[idx]
+            val updated = old.copy(roomMesh = "${mid}.json")
+            MemoryListState.memories[idx] = updated
+            scene.updateClusterMemory(mid, updated)
+            scene.persistMemories()
+        }
+        // ---- 上传云端(仅公开光团) ----
+        // 用户需求:「保存上传云端」
+        // 私密光团的空间只留本地,公开光团的空间才上传 —— 和光团本体同一规则。
+        val mem = MemoryListState.memories.firstOrNull { it.id == mid }
+        val json = SpatialMeshManager.snapshotJson()
+        if (mem?.isPublic == true && json != null) {
+            CloudApi.uploadRoomMesh(context, mid, json) { err ->
+                android.util.Log.i(
+                    "liuguang",
+                    "MESH: upload room to cloud -> ${err ?: "ok"}",
+                )
+            }
+        }
+        // 停掉扫描(网格实体保留 —— 用户刚扫完想看看效果)
+        SpatialScanState.savedOk.value = n > 0
+        SpatialScanState.stage.value = SpatialScanState.Stage.DONE
+        android.util.Log.i("liuguang", "MESH: finishScan saved $n meshes to $mid")
+    }
+
+    // ---- 点光团里的「进入空间」----
+    SpatialMeshControl.openMemoryRoom = openRoom@{
+        val memoryId = it
+        val add = scene.entityAdder()
+        if (add == null) {
+            android.util.Log.w("liuguang", "MESH: openMemoryRoom skipped, scene not bound")
+            return@openRoom
+        }
+        // 1) 本地有就本地加载
+        val n = SpatialMeshManager.loadMemoryRoom(context, memoryId, add)
+        android.util.Log.i("liuguang", "MESH: openMemoryRoom $memoryId -> local $n meshes")
+        if (n > 0) {
+            SpatialMeshManager.setVisible(true)
+            return@openRoom
+        }
+        // 2) 本地没有 → 尝试从云端下载(公开光团的空间)
+        CloudApi.downloadRoomMesh(context, memoryId) { data ->
+            if (data == null) {
+                android.util.Log.w("liuguang", "MESH: $memoryId no local and no cloud room")
+                return@downloadRoomMesh
+            }
+            // 下载到的 JSON 写到本地,再用本地加载路径重建
+            val f = SpatialMeshManager.fileFor(context, memoryId)
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                runCatching {
+                    f.parentFile?.mkdirs()
+                    f.writeText(data)
+                }
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    val n2 = SpatialMeshManager.loadMemoryRoom(context, memoryId, add)
+                    android.util.Log.i(
+                        "liuguang",
+                        "MESH: openMemoryRoom $memoryId -> downloaded, rebuilt $n2 meshes",
+                    )
+                    if (n2 > 0) SpatialMeshManager.setVisible(true)
+                }
+            }
+        }
+    }
+
     // 调试:启停空间网格
     DockControl.debugToggleMesh = {
         if (SpatialMeshManager.running) {
@@ -1219,6 +1362,24 @@ fun HomeStage() {
         } else {
             val n = SpatialMeshManager.injectFakeRoomForTest(add)
             android.util.Log.i("liuguang", "MESH: injected fake room -> $n")
+        }
+    }
+    DockControl.debugRecordRoomToLastOrb = {
+        val last = MemoryListState.memories.lastOrNull { it.isMine() }
+        if (last == null) {
+            android.util.Log.w("liuguang", "MESH: no own orb to record into")
+        } else {
+            // 1) 注入假房间(模拟扫描到网格)
+            val add = scene.entityAdder()
+            if (add != null) SpatialMeshManager.injectFakeRoomForTest(add)
+            // 2) 走 finishScan 真实逻辑:保存 + 绑定 + 上传
+            SpatialScanState.targetMemoryId.value = last.id
+            SpatialMeshControl.finishScan?.invoke()
+            android.util.Log.i(
+                "liuguang",
+                "MESH: end-to-end record into ${last.id} done, " +
+                    "roomMesh=${MemoryListState.memories.firstOrNull { it.id == last.id }?.roomMesh}",
+            )
         }
     }
 
@@ -1558,9 +1719,30 @@ fun HomeStage() {
     }
 
     // 监听"删除请求":菜单里点删除后,删光团 + 关菜单/记忆窗口
-    LaunchedEffect(MenuState.deleteRequested.value) {
-        if (MenuState.deleteRequested.value) {
+    // 监听「记录这个空间」:长按菜单里的光点按钮
+    LaunchedEffect(MenuState.recordSpaceRequested.value) {
+        if (MenuState.recordSpaceRequested.value) {
             val id = MenuState.targetId.value
+            if (id != null) {
+                // 所有权校验:只有自己的光团能补充空间
+                val target = MemoryListState.memories.firstOrNull { it.id == id }
+                if (target == null || !target.isMine()) {
+                    android.util.Log.w(
+                        "liuguang",
+                        "拒绝记录空间: $id 不是当前用户的光团",
+                    )
+                } else {
+                    navigator.closeWindowContainer("menu_window")
+                    SpatialMeshControl.recordForMemory?.invoke(id)
+                }
+            }
+            MenuState.recordSpaceRequested.value = false
+            MenuState.targetId.value = null
+        }
+    }
+
+    LaunchedEffect(MenuState.deleteRequested.value) {
+        if (MenuState.deleteRequested.value) {            val id = MenuState.targetId.value
             if (id != null) {
                 // ⚠️ 所有权校验(2026-12-12):只能删自己的光团。
                 //    菜单里已经把"别人的光团"那三个按钮藏掉了,
@@ -2003,6 +2185,33 @@ fun HomeStage() {
                             scene.isVideoPanel(target) -> scene.scaleVideo(target, value.scaleValue)
                             scene.isPhotoPanel(target) -> scene.scalePhoto(target, value.scaleValue)
                         }
+                    }
+                }
+            }
+            .pointerInput(Unit) {
+                // 空间网格的手势变换:平移 + 旋转 + 缩放 三合一,丝滑控制
+                //
+                // 用户需求:「光团也要可以打开并且可以用手势丝滑控制」
+                // detectSpatialTransformGesture 是 PICO OS 6 专门为"双手同时
+                // 平移+旋转+缩放"提供的 API,比分开的 drag/scale/rotate 更顺滑。
+                detectSpatialTransformGesture(context, targetedToEntity = TargetEntity.any()) { value ->
+                    if (IntroState.active.value) return@detectSpatialTransformGesture
+                    val target = value.targetEntity
+                    // 只对手势命中的网格实体生效
+                    if (target != null && SpatialMeshManager.isMeshEntity(target)) {
+                        // 平移
+                        SpatialMeshManager.translateMesh(
+                            value.dragAmount.x,
+                            value.dragAmount.y,
+                            value.dragAmount.z,
+                        )
+                        // 缩放
+                        if (value.scaleValue != 1f) {
+                            SpatialMeshManager.scaleMesh(value.scaleValue)
+                        }
+                        // 旋转(取 Y 轴分量)
+                        val euler = value.rotation.toQuaternion().toEulerAngles()
+                        SpatialMeshManager.rotateMesh(euler.yaw)
                     }
                 }
             },
@@ -2554,6 +2763,26 @@ fun MemoryWindowContent(memory: Memory) {
             fontSize = 16.sp,
             color = formInkFaint,
         )
+
+        // ---- 进入空间(空间重建)----
+        //
+        // 用户需求:「像照片、视频一样点击光团一样打开」
+        //
+        // 只有绑定了 roomMesh 的光团才显示这个按钮。
+        // 点击加载 filesDir/roommesh/<id>.json 并重建房间。
+        if (memory.roomMesh != null) {
+            Spacer(modifier = Modifier.height(18.dp))
+            Button(
+                onClick = {
+                    SpatialMeshControl.openMemoryRoom?.invoke(memory.id)
+                    // 关掉内容窗口,让用户看到重建出来的房间
+                    navigator.closeWindowContainer()
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(text = "进入空间", fontSize = 20.sp, color = Color.White)
+            }
+        }
     }
 }
 
@@ -2845,6 +3074,31 @@ fun MenuWindowContent() {
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text(text = "重命名", fontSize = 22.sp, color = Color.White)
+        }
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // ---- 记录这个空间(空间重建)----
+        //
+        // 用户需求:「在长按里面加一个光点,点击光点就出现提示,
+        //           根据提示完成当下环境的建模,并保存」
+        //
+        // 只有自己的光团能"补充空间" —— 别人的光团只能看。
+        // 如果这个光团已经绑定过空间,文案变成「重新记录」。
+        val hasRoom = targetMem?.let { it.roomMesh != null } == true
+        Button(
+            onClick = {
+                val mid = targetId
+                if (mid != null) {
+                    MenuState.recordSpaceRequested.value = true
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                text = if (hasRoom) "重新记录这个空间" else "记录这个空间",
+                fontSize = 22.sp,
+                color = Color.White,
+            )
         }
         Spacer(modifier = Modifier.height(14.dp))
 
@@ -4907,6 +5161,26 @@ internal class LightClusterScene {
     private fun persistToStorage() {
         val ctx = appContext ?: return
         MemoryListState.persist(ctx)
+    }
+
+    /**
+     * 供外部(空间扫描完成后)落盘记忆列表。
+     *
+     * 为什么单独公开一个:空间扫描绑定到光团时,要更新 Memory.roomMesh
+     * 并立即落盘,但 persistToStorage 是 private。
+     */
+    fun persistMemories() {
+        persistToStorage()
+    }
+
+    /**
+     * 更新某个光团的 Memory 引用(不改实体,只改数据)。
+     *
+     * 供空间扫描绑定使用:把 roomMesh 字段写进场景里的 cluster.memory,
+     * 让后续判断(如内容窗口是否显示「进入空间」)能立即读到新值。
+     */
+    fun updateClusterMemory(id: String, updated: Memory) {
+        clusters.firstOrNull { it.memory.id == id }?.memory = updated
     }
 
     // 在光团旁显示一张照片(3D 贴图平面,独立加到场景根,默认隐藏,点开光团才显示)

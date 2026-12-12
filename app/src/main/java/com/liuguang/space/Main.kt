@@ -23,6 +23,7 @@ import com.liuguang.space.content.AuthWindowContent
 import com.liuguang.space.content.ProfileWindowContent
 import com.liuguang.space.content.SettingsWindowContent
 import com.liuguang.space.content.SpatialDockContent
+import com.liuguang.space.content.ScanGuideWindowContent
 import com.pico.spatial.ui.design.PicoTheme
 import com.pico.spatial.ui.foundation.dsl.DefaultStage
 import com.pico.spatial.ui.foundation.dsl.SpatialAppScope
@@ -215,8 +216,7 @@ fun mainApp(scope: SpatialAppScope) =
                 }
             }
         }
-        // 主人主页窗口(点光团内容里的主人胶囊进来)
-        //
+        // 主人主页窗口(点光团内容里的主人胶囊进来)        //
         // 为什么单独一个窗口而不是复用 me_window:
         //   me_window 是「我的」—— 只能看自己,还能改/删自己的光团;
         //   这里是「别人的主页」—— 只读,只能看他公开出来的光团。
@@ -271,6 +271,31 @@ fun mainApp(scope: SpatialAppScope) =
                         .backgroundMaterial(enable = true, style = Material.Thick),
                 ) {
                     AuthWindowContent()
+                }
+            }
+        }
+        // 空间扫描引导窗口(长按光团 →「记录这个空间」)
+        //
+        // 内容按 SpatialScanState 的阶段切换:
+        //   GUIDING → 提示环视房间 + 实时网格数 + 保存按钮
+        //   SAVING  → 正在保存
+        //   DONE    → 已保存,点光团即可打开
+        WindowContainer(
+            id = "scan_window",
+            resizeType = ContainerResizeType.ContentSize,
+            defaultCaptionBarType = CaptionBarType.AutomaticHide,
+        ) {
+            PicoTheme {
+                Box(
+                    modifier = Modifier
+                        .windowConstraints(
+                            minWidth = 460.dp, minHeight = 360.dp,
+                            maxWidth = 620.dp, maxHeight = 720.dp,
+                        )
+                        .clip(RoundedCornerShape(32.dp))
+                        .backgroundMaterial(enable = true, style = Material.Regular),
+                ) {
+                    ScanGuideWindowContent()
                 }
             }
         }

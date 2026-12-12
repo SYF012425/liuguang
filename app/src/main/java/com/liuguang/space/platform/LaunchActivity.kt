@@ -152,6 +152,13 @@ class LaunchActivity : SpatialLaunchActivity() {
                     android.util.Log.i("liuguang", "DEBUG_MAKE_VIDEO_ORB received")
                     com.liuguang.space.content.DockControl.debugMakeVideoOrb?.invoke()
                 }
+                "com.liuguang.DEBUG_RECORD_ROOM_TO_LAST" -> {
+                    // 调试专用:端到端验证「记录空间→保存绑定→上传」全流程。
+                    // 模拟器扫描拿不到真网格,用假房间数据代替,但后续逻辑全真实。
+                    // 用法:adb shell am broadcast -a com.liuguang.DEBUG_RECORD_ROOM_TO_LAST
+                    android.util.Log.i("liuguang", "DEBUG_RECORD_ROOM_TO_LAST received")
+                    com.liuguang.space.content.DockControl.debugRecordRoomToLastOrb?.invoke()
+                }
                 "com.liuguang.DEBUG_INJECT_FAKE_ROOM" -> {
                     // 调试专用:注入假房间数据,验证"保存→恢复"链路。
                     //
@@ -446,6 +453,11 @@ class LaunchActivity : SpatialLaunchActivity() {
         registerReceiver(
             debugReceiver,
             IntentFilter("com.liuguang.DEBUG_MAKE_VIDEO_ORB"),
+            Context.RECEIVER_EXPORTED,
+        )
+        registerReceiver(
+            debugReceiver,
+            IntentFilter("com.liuguang.DEBUG_RECORD_ROOM_TO_LAST"),
             Context.RECEIVER_EXPORTED,
         )
         registerReceiver(

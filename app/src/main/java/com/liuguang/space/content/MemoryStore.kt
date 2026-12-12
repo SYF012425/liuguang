@@ -85,6 +85,8 @@ internal object MemoryStore {
                             source = o.optString("source", SOURCE_MINE),
                             // 主人:旧存档没有 -> 空串,由 Memory.ownerName() 退回当前用户
                             owner = o.optString("owner", ""),
+                            // 空间重建文件:旧存档没有 -> null
+                            roomMesh = o.optStringOrNull("roomMesh"),
                         )
                     )
                 }
@@ -123,6 +125,8 @@ internal object MemoryStore {
                         put("source", m.source)
                         // 主人(用户名):谁的记忆
                         put("owner", m.owner)
+                        // 空间重建文件(可能为 null)
+                        put("roomMesh", m.roomMesh ?: JSONObject.NULL)
                     }
                 )
             }

@@ -338,6 +338,9 @@ internal object CloudApi {
                         // 主人:服务器 /api/nearby 返回的 user 字段(分享者用户名)。
                         // 光团内容窗口里要显示"谁留下的",并支持点进主人主页。
                         owner = o.optString("user"),
+                        // 空间重建:服务器 hasRoom=true 时,约定用 "<id>.json" 作标记。
+                        // 内容窗口据此显示「进入空间」,点击时先查本地,没有再云端下载。
+                        roomMesh = if (o.optBoolean("hasRoom", false)) "${o.optString("id")}.json" else null,
                     )
                 }
             } else {
@@ -387,6 +390,114 @@ internal object CloudApi {
 
     fun clearSession(c: Context) {
         sp(c).edit().remove(KEY_TOKEN).remove(KEY_USER).apply()
+    }
+
+    // -----------------------------------------------------------------------
+    // 房间网格(空间重建文件)上传 / 下载
+    // -----------------------------------------------------------------------
+
+    /**
+     * 上传某个光团的房间网格到云端。
+     *
+     * 用户需求:「重建完之后是一个文件,可以保存,然后上传云端」
+     * 网格 JSON 可能几 MB,所以用更长的超时,后台线程跑。
+     *
+     * @param onResult 回调(主线程):成功传 null,失败传错误信息
+     */
+    fun uploadRoomMesh(
+        context: Context,
+        memoryId: String,
+        data: String,
+        onResult: (String?) -> Unit,
+    ) {
+        val tk = token(context) ?: run {
+            android.os.Handler(android.os.Looper.getMainLooper()).post { onResult("未登录") }
+            return
+        }
+        io.execute {
+            val body = JSONObject().apply {
+                put("token", tk)
+                put("id", memoryId)
+                put("data", data)
+            }
+            val res = requestLong("/api/roommesh/upload", body)
+            val err = when {
+                res == null -> lastError.value ?: "无法连接云端"
+                else -> null
+            }
+            android.os.Handler(android.os.Looper.getMainLooper()).post { onResult(err) }
+        }
+    }
+
+    /**
+     * 下载某个光团的房间网格。
+     *
+     * 别人公开的光团的空间也能打开 —— 登录后即可下载。
+     *
+     * @param onResult 回调(主线程):成功传网格 JSON 字符串,失败传 null
+     */
+    fun downloadRoomMesh(
+        context: Context,
+        memoryId: String,
+        onResult: (String?) -> Unit,
+    ) {
+        io.execute {
+            val body = JSONObject().apply {
+                // 下载也带上 token(如果有),服务器对公开光团不强求
+                token(context)?.let { put("token", it) }
+                put("id", memoryId)
+            }
+            val res = requestLong("/api/roommesh/download", body)
+            val data = res?.optString("data", null)?.takeIf { it.isNotEmpty() }
+            android.os.Handler(android.os.Looper.getMainLooper()).post { onResult(data) }
+        }
+    }
+
+    /**
+     * 长超时请求(给房间网格这种大 body 用)。
+     *
+     * 和 [request] 的区别:超时 30 秒,足够几 MB 的 JSON 走完;
+     * 其余逻辑完全一致。
+     */
+    private fun requestLong(path: String, body: JSONObject): JSONObject? {
+        var conn: HttpURLConnection? = null
+        return try {
+            val url = URL(BASE + path)
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 30_000
+                readTimeout = 30_000
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                setRequestProperty("Accept", "application/json")
+                doOutput = true
+            }
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use {
+                it.write(body.toString())
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.let {
+                BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { r ->
+                    r.readText()
+                }
+            }.orEmpty()
+            if (text.isBlank()) return null
+            val obj = JSONObject(text)
+            if (code in 200..299) {
+                obj
+            } else {
+                lastError.value = obj.optString("error", "HTTP $code")
+                null
+            }
+        } catch (e: Exception) {
+            val detail = "${e.javaClass.simpleName}: ${e.message}"
+            lastError.value = detail
+            android.util.Log.w("liuguang", "cloud $path failed -> $detail", e)
+            if (e is java.io.IOException) online.value = false
+            null
+        } finally {
+            runCatching { conn?.disconnect() }
+        }
     }
 
     private fun JSONObject.optStringOrNullLocal(key: String): String? {
