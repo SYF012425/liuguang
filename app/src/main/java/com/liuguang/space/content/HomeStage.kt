@@ -2192,27 +2192,33 @@ fun HomeStage() {
                 // 空间网格的手势变换:平移 + 旋转 + 缩放 三合一,丝滑控制
                 //
                 // 用户需求:「光团也要可以打开并且可以用手势丝滑控制」
-                // detectSpatialTransformGesture 是 PICO OS 6 专门为"双手同时
-                // 平移+旋转+缩放"提供的 API,比分开的 drag/scale/rotate 更顺滑。
-                detectSpatialTransformGesture(context, targetedToEntity = TargetEntity.any()) { value ->
+                //
+                // ⚠️ 目标必须**限制到网格实体**(2026-12-13 修 bug):
+                //   第一版用 TargetEntity.any(),结果 transform gesture 在"识别手势"
+                //   阶段就拦截了**所有**实体的输入 —— 即使最后判 isMeshEntity=false
+                //   不处理,事件也已经被它消费了。
+                //   后果:长按光团/空白处全部失效("长按点不动")。
+                //
+                //   改成 TargetEntity.any { isMeshEntity(it) } 后,只有命中网格
+                //   时才参与识别,光团/照片/视频的长按不受影响。
+                detectSpatialTransformGesture(
+                    context,
+                    targetedToEntity = TargetEntity.any { SpatialMeshManager.isMeshEntity(it) },
+                ) { value ->
                     if (IntroState.active.value) return@detectSpatialTransformGesture
-                    val target = value.targetEntity
-                    // 只对手势命中的网格实体生效
-                    if (target != null && SpatialMeshManager.isMeshEntity(target)) {
-                        // 平移
-                        SpatialMeshManager.translateMesh(
-                            value.dragAmount.x,
-                            value.dragAmount.y,
-                            value.dragAmount.z,
-                        )
-                        // 缩放
-                        if (value.scaleValue != 1f) {
-                            SpatialMeshManager.scaleMesh(value.scaleValue)
-                        }
-                        // 旋转(取 Y 轴分量)
-                        val euler = value.rotation.toQuaternion().toEulerAngles()
-                        SpatialMeshManager.rotateMesh(euler.yaw)
+                    // 平移
+                    SpatialMeshManager.translateMesh(
+                        value.dragAmount.x,
+                        value.dragAmount.y,
+                        value.dragAmount.z,
+                    )
+                    // 缩放
+                    if (value.scaleValue != 1f) {
+                        SpatialMeshManager.scaleMesh(value.scaleValue)
                     }
+                    // 旋转(取 Y 轴分量)
+                    val euler = value.rotation.toQuaternion().toEulerAngles()
+                    SpatialMeshManager.rotateMesh(euler.yaw)
                 }
             },
         attachments = {
