@@ -15,6 +15,16 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!--
+        空间数据权限:扫描房间网格(SpatialMesh)必须声明。
+        PICO 官方要求:空间网格扫描**必须**运行时申请 SPATIAL_DATA,
+        否则 MeshTrackingManager.start() 拿不到网格,真机扫描静默失效。
+
+        ⚠️ 和 HAND_TRACKING 的区别(下方有详细说明):
+          HAND_TRACKING 只用于"读手部关节坐标",手势点击不需要 —— 故意不加;
+          SPATIAL_DATA 是"扫描房间网格"这个功能本身的必需品,必须加。
+    -->
+    <uses-permission android:name="com.picovr.permission.SPATIAL_DATA" />
+    <!--
         ══════════════════════════════════════════════════════════════════
         ⚠️ 关于 HAND_TRACKING 权限:**故意不声明**(2026-12-13 移除)
 

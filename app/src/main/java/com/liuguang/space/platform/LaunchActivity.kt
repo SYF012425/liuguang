@@ -4,8 +4,10 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import com.pico.spatial.ui.platform.stub.SpatialLaunchActivity
 
 class LaunchActivity : SpatialLaunchActivity() {
@@ -16,6 +18,24 @@ class LaunchActivity : SpatialLaunchActivity() {
             PhotoPicker.version++
         }
     }
+
+    /**
+     * SPATIAL_DATA 权限的运行时申请 launcher。
+     *
+     * ⚠️ 为什么不在 onCreate 就弹:SPATIAL_DATA 只在"记录空间"时用到,
+     *    启动就弹框会像之前 HAND_TRACKING 一样盖住登录窗口。
+     *    所以改成"用户点记录空间时才申请"。
+     */
+    private val spatialPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            android.util.Log.i("liuguang", "SPATIAL_DATA permission result: $granted")
+            SpatialPermissionHelper.lastDenied = !granted
+            pendingPermissionCallback?.invoke(granted)
+            pendingPermissionCallback = null
+        }
+
+    /** 等待权限结果的回调(权限申请是异步的,一次只能挂一个) */
+    private var pendingPermissionCallback: ((Boolean) -> Unit)? = null
 
     /**
      * 调试专用:通过 ADB 广播触发「进入空间」确认。
@@ -379,6 +399,17 @@ class LaunchActivity : SpatialLaunchActivity() {
         super.onCreate(savedInstanceState)
         // 把启动函数暴露给全局,新建窗口点"照片"时调用
         PhotoPickerLauncher.launch = { pickPhoto.launch("image/*") }
+        // 注入空间数据权限的检查/申请入口(供扫描入口调用)
+        SpatialPermissionHelper.hasPermission = {
+            ContextCompat.checkSelfPermission(
+                this,
+                "com.picovr.permission.SPATIAL_DATA",
+            ) == PackageManager.PERMISSION_GRANTED
+        }
+        SpatialPermissionHelper.request = { onResult ->
+            pendingPermissionCallback = onResult
+            spatialPermissionLauncher.launch("com.picovr.permission.SPATIAL_DATA")
+        }
         // ══════════════════════════════════════════════════════════════
         // ⚠️ 这里**故意不申请** HAND_TRACKING 运行时权限(2026-12-13 移除)
         //
@@ -404,6 +435,18 @@ class LaunchActivity : SpatialLaunchActivity() {
         //   Manifest 里的 <uses-permission> 保留着(声明不等于申请,不会弹框),
         //   以后要读关节数据时再在具体功能点加运行时申请即可。
         // ══════════════════════════════════════════════════════════════
+        // ══════════════════════════════════════════════════════════════
+        // ⚠️ 调试广播后门保护(代码缺陷审查报告 P1,2026-12-13 修复):
+        //   所有 DEBUG_* 广播只在 debug 构建注册。release 构建里
+        //   BuildConfig.DEBUG=false,整个 registerReceiver 块被编译跳过,
+        //   第三方无法用 am broadcast 伪造登录/未授权上传/强制登出。
+        // ══════════════════════════════════════════════════════════════
+        if (com.liuguang.space.BuildConfig.DEBUG) {
+            registerDebugReceivers()
+        }
+    }
+
+    private fun registerDebugReceivers() {
         registerReceiver(
             debugReceiver,
             IntentFilter("com.liuguang.DEBUG_CONFIRM"),
@@ -614,4 +657,25 @@ class LaunchActivity : SpatialLaunchActivity() {
  */
 object PhotoPickerLauncher {
     var launch: (() -> Unit)? = null
+}
+
+/**
+ * 空间数据(SPATIAL_DATA)权限的申请入口。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * 为什么单独一个对象,而不是在 HomeStage 里直接申请:
+ *   权限申请需要 Activity 上下文 + registerForActivityResult 的 launcher,
+ *   而 HomeStage 是 Compose 内容层,拿不到这两个。
+ *   LaunchActivity 在 onCreate 时把自己注入这里,扫描入口就能调。
+ * ══════════════════════════════════════════════════════════════
+ */
+object SpatialPermissionHelper {
+    /** 由 LaunchActivity 注入:检查是否已有 SPATIAL_DATA 权限 */
+    var hasPermission: (() -> Boolean)? = null
+
+    /** 由 LaunchActivity 注入:发起运行时申请,onResult 回传是否已授权 */
+    var request: ((onResult: (Boolean) -> Unit) -> Unit)? = null
+
+    /** 申请失败后的提示(由 HomeStage 在扫描入口展示/记录) */
+    var lastDenied = false
 }

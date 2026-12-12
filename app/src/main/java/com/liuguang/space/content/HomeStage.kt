@@ -88,6 +88,7 @@ import com.pico.spatial.ui.foundation.hover.spatialHoverEffect
 import com.pico.spatial.ui.foundation.gesture.detectSpatialDragGesture
 import com.liuguang.space.platform.PhotoPicker
 import com.liuguang.space.platform.PhotoPickerLauncher
+import com.liuguang.space.platform.SpatialPermissionHelper
 import com.pico.spatial.ui.foundation.gesture.detectSpatialPointerEvent
 import com.pico.spatial.ui.foundation.gesture.detectSpatialScaleGesture
 import com.pico.spatial.ui.foundation.gesture.detectSpatialTapGesture
@@ -1044,6 +1045,39 @@ fun HomeStage() {
         }
     }
 
+    // ---- 启动空间网格扫描(带 SPATIAL_DATA 权限门)----
+    //
+    // ⚠️ 代码缺陷审查报告 P0-1(2026-12-13 坐实):
+    //   空间网格扫描必须运行时申请 SPATIAL_DATA 权限,否则真机拿不到网格。
+    //   之前的实现直接 MeshTrackingManager.start(),无任何权限检查。
+    //
+    //   这里统一收口:所有"开始扫描"的入口都先过这个门:
+    //     · 已有权限 → 直接 start,回调 true
+    //     · 无权限   → 发起运行时申请,授权后回调里 start
+    //
+    //   申请是异步的(系统弹框),所以回调 true 只表示"已启动"。
+    fun startMeshScanWithPermission(onStarted: (Boolean) -> Unit) {
+        val has = SpatialPermissionHelper.hasPermission?.invoke() ?: true
+        if (has) {
+            val ok = scene.startSpatialMesh()
+            android.util.Log.i("liuguang", "MESH: start (has permission) -> $ok")
+            onStarted(ok)
+        } else {
+            android.util.Log.i("liuguang", "MESH: requesting SPATIAL_DATA permission")
+            SpatialPermissionHelper.request?.invoke { granted ->
+                if (granted) {
+                    val ok = scene.startSpatialMesh()
+                    android.util.Log.i("liuguang", "MESH: start (after grant) -> $ok")
+                    onStarted(ok)
+                } else {
+                    android.util.Log.w("liuguang", "MESH: SPATIAL_DATA denied by user")
+                    SpatialScanState.stage.value = SpatialScanState.Stage.IDLE
+                    onStarted(false)
+                }
+            }
+        }
+    }
+
     // ---- 三个快捷动作 ----
     // 点击后先关掉工具条窗口,再打开目标窗口(关的是不同窗口,不会冲突)。
     // 同时把 dockShown 复位,这样下次长按还能正常唤出。
@@ -1095,13 +1129,15 @@ fun HomeStage() {
         navigator.closeWindowContainer("dock_window")
         if (SpatialMeshManager.running) SpatialMeshManager.stop()
         SpatialScanState.reset()
-        // 标记为"新建模式":targetMemoryId 用特殊值 NEW,finishScan 据此新建光团
+        // 标记为"新建模式":targetMemoryId 为 null,finishScan 据此新建光团
         SpatialScanState.targetMemoryId.value = null
         SpatialScanState.stage.value = SpatialScanState.Stage.GUIDING
-        val ok = scene.startSpatialMesh()
-        if (!ok) {
-            android.util.Log.w("liuguang", "MESH: record failed, scene not bound")
-            SpatialScanState.stage.value = SpatialScanState.Stage.IDLE
+        // 启动扫描(带权限门)
+        startMeshScanWithPermission { ok ->
+            if (!ok) {
+                android.util.Log.w("liuguang", "MESH: record failed (scene/perm)")
+                SpatialScanState.stage.value = SpatialScanState.Stage.IDLE
+            }
         }
         runCatching { navigator.closeWindowContainer("scan_window") }
         navigator.openWindowContainer("scan_window")
@@ -1276,11 +1312,12 @@ fun HomeStage() {
         SpatialScanState.reset()
         SpatialScanState.targetMemoryId.value = memoryId
         SpatialScanState.stage.value = SpatialScanState.Stage.GUIDING
-        // 启动扫描
-        val ok = scene.startSpatialMesh()
-        if (!ok) {
-            android.util.Log.w("liuguang", "MESH: record failed, scene not bound")
-            SpatialScanState.stage.value = SpatialScanState.Stage.IDLE
+        // 启动扫描(带权限门)
+        startMeshScanWithPermission { ok ->
+            if (!ok) {
+                android.util.Log.w("liuguang", "MESH: record failed (scene/perm)")
+                SpatialScanState.stage.value = SpatialScanState.Stage.IDLE
+            }
         }
         // 打开引导窗口
         runCatching { navigator.closeWindowContainer("scan_window") }
@@ -1335,7 +1372,11 @@ fun HomeStage() {
                 )
             }
         }
-        // 停掉扫描(网格实体保留 —— 用户刚扫完想看看效果)
+        // 停掉 tracking(网格实体保留 —— 用户刚扫完想看看效果)
+        // ⚠️ P1-5:之前注释写"只停 tracking"但实际没调 stop,
+        //   导致保存后 tracking 仍跑,持续产网格、耗电涨内存。
+        //   现在真正停掉 tracking,但**保留已建的网格实体**供用户查看。
+        SpatialMeshManager.stopTrackingKeepEntities()
         SpatialScanState.savedOk.value = n > 0
         SpatialScanState.stage.value = SpatialScanState.Stage.DONE
         android.util.Log.i("liuguang", "MESH: finishScan saved $n meshes to $mid")
@@ -1349,10 +1390,13 @@ fun HomeStage() {
             android.util.Log.w("liuguang", "MESH: openMemoryRoom skipped, scene not bound")
             return@openRoom
         }
-        // 1) 本地有就本地加载
-        val n = SpatialMeshManager.loadMemoryRoom(context, memoryId, add)
-        android.util.Log.i("liuguang", "MESH: openMemoryRoom $memoryId -> local $n meshes")
-        if (n > 0) {
+        // 1) 本地有文件就本地加载。
+        //    ⚠️ P1-2 修复(2026-12-13):loadMemoryRoom 内部协程异步加载,
+        //    同步返回的 count 恒为 0,不能用它判断"本地有没有"。
+        //    改用 hasRoomFor(同步查文件是否存在)来判断是否走云端下载。
+        if (SpatialMeshManager.hasRoomFor(context, memoryId)) {
+            SpatialMeshManager.loadMemoryRoom(context, memoryId, add)
+            android.util.Log.i("liuguang", "MESH: openMemoryRoom $memoryId -> loading local")
             SpatialMeshManager.setVisible(true)
             return@openRoom
         }

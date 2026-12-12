@@ -37,6 +37,9 @@ android {
     }
     buildFeatures {
         compose = true
+        // 开启 BuildConfig 生成:用 BuildConfig.DEBUG 保护调试广播后门,
+        // release 构建时后门失效(代码缺陷审查报告 P1 修复)
+        buildConfig = true
     }
 }
 

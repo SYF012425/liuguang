@@ -315,6 +315,8 @@ internal object SpatialMeshManager {
         val sc = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
         scope = sc
         replaying.value = false
+        // ⚠️ P1-1:启动前清一次扫描缓存,防止上次异常退出残留旧房间数据
+        scannedMeshes.clear()
 
         buildRoot(add)
 
@@ -378,11 +380,40 @@ internal object SpatialMeshManager {
         loadJobs.values.forEach { runCatching { it.cancel() } }
         loadJobs.clear()
         pendingTransforms.clear()
+        // ⚠️ P1-1:扫描结果缓存必须清(2026-12-13 修复)。
+        //   之前 stop() 不清 scannedMeshes,start() 也不清,
+        //   于是旧房间的 anchor 残留,新房间扫描时 saveToMemory
+        //   会把两间房的网格一起落盘,导致存档串数据。
+        scannedMeshes.clear()
         clearEntities()
         runCatching { scope?.cancel() }
         scope = null
         running = false
         android.util.Log.i(TAG, "SpatialMesh: stopped")
+    }
+
+    /**
+     * 停止 tracking 和订阅,但**保留已建的网格实体**。
+     *
+     * ⚠️ P1-5 修复:扫描完成后用户还想看看刚扫出来的房间,
+     *   所以不能调 stop()(它会销毁所有实体)。
+     *   这里只停 tracking 和订阅,让网格实体继续留在场景里,
+     *   但不再持续扫描、不再涨内存。
+     *
+     * ⚠️ 注意:调用后 scannedMeshes 仍保留(供 saveToMemory 用),
+     *   因为 finishScan 在调这个方法**之前**已经 saveToMemory 了。
+     *   但为了安全,这个方法不清 scannedMeshes。
+     */
+    fun stopTrackingKeepEntities() {
+        if (!running) return
+        running = false
+        runCatching { subscription?.cancel() }
+        subscription = null
+        runCatching { MeshTrackingManager.stop() }
+        loadJobs.values.forEach { runCatching { it.cancel() } }
+        loadJobs.clear()
+        pendingTransforms.clear()
+        android.util.Log.i(TAG, "SpatialMesh: tracking stopped, entities kept (${meshEntities.size})")
     }
 
     // ==================================================================
@@ -1018,6 +1049,10 @@ private fun IntArray.toJsonArray(): JSONArray {
 private fun JSONArray?.toFloatArray3(): FloatArray? {
     if (this == null) return null
     if (length() < 9) return null
+    // ⚠️ P1-4:顶点数组长度必须是 3 的倍数(2026-12-13 修复)。
+    //   下游按 [i],[i+1],[i+2] 三个一组读,长度不是 3 的倍数时
+    //   最后一组越界抛 ArrayIndexOutOfBounds,主线程协程崩溃。
+    if (length() % 3 != 0) return null
     val out = FloatArray(length())
     for (i in 0 until length()) {
         out[i] = optDouble(i).toFloat()
@@ -1028,6 +1063,8 @@ private fun JSONArray?.toFloatArray3(): FloatArray? {
 private fun JSONArray?.toIntArray_(): IntArray? {
     if (this == null) return null
     if (length() < 3) return null
+    // 索引数组长度也必须是 3 的倍数(每个三角形 3 个索引)
+    if (length() % 3 != 0) return null
     val out = IntArray(length())
     for (i in 0 until length()) {
         out[i] = optInt(i)

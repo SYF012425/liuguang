@@ -3,6 +3,7 @@ package com.liuguang.space.content
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
+import java.security.MessageDigest
 
 /**
  * 记忆本地存储。
@@ -50,8 +51,21 @@ internal object MemoryStore {
     private fun keyFor(c: Context): String {
         val user = AuthStore.currentUser(c)
         if (user.isNullOrEmpty()) return KEY_GUEST
-        val safe = user.replace(Regex("[^A-Za-z0-9_\\-\\u4e00-\\u9fa5]"), "_")
-        return "memories_json_$safe"
+        // ⚠️ 用 SHA-256 摘要做 key(2026-12-13 修复 A4 跨账号隐私泄露)。
+        //
+        //   旧实现:`user.replace(Regex("[^A-Za-z0-9_\\-\\u4e00-\\u9fa5]"), "_")`
+        //   是**有损映射**,不是无碰撞哈希:
+        //     "a b" / "a@b" / "a.b" / "a_b" 全部坍缩成 `memories_json_a_b`。
+        //   四个不同用户名落到同一个存档 key,后登录者读到前者的私密光团 ——
+        //   这等于把注释里宣称"已修复的串号"重新引入。
+        //
+        //   SHA-256 是无碰撞(密码学意义上)的,任何两个不同用户名
+        //   摘要不同的概率可以忽略。key 只取前 16 字节(32 个 hex 字符),
+        //   长度可控,且共享出去也不泄露原始用户名。
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(user.toByteArray(Charsets.UTF_8))
+        val hex = digest.joinToString("") { "%02x".format(it) }
+        return "memories_json_" + hex.take(32)
     }
 
     /** 读取已保存的记忆列表;没有数据时返回空列表(不返回演示数据) */
