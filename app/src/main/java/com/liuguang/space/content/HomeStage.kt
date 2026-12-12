@@ -594,6 +594,19 @@ internal object DockControl {
      * 用于诊断「关闭按钮点不动」到底是判定逻辑的问题还是射线命中目标的问题。
      */
     var debugRayCastCloseBtn: (() -> Unit)? = null
+    /**
+     * 调试专用:尝试拖动**别人的**光团,验证被拒绝。
+     *
+     * 对应用户要求:「别人放置的光团,不能改变它的位置」。
+     * 模拟射线拖拽,对比拖动前后的世界坐标 —— 必须一模一样。
+     */
+    var debugTryDragOtherOrb: (() -> Unit)? = null
+    /**
+     * 调试专用:启停空间网格扫描。
+     */
+    var debugToggleMesh: (() -> Unit)? = null
+    /** 调试专用:切换网格显示/隐藏 */
+    var debugToggleMeshVisible: (() -> Unit)? = null
 }
 
 // 注:工具条已改为 WindowContainer("dock_window") 实现,
@@ -1128,8 +1141,67 @@ fun HomeStage() {
         }
     }
 
+    // 空间网格的开关(设置页用)
+    //
+    // on=true  → 首次打开时启动扫描;已启动则只恢复显示
+    // on=false → 停止扫描并销毁网格(彻底关掉,省电省性能)
+    SpatialMeshControl.toggle = { on ->
+        if (on) {
+            if (!SpatialMeshManager.running) {
+                val ok = scene.startSpatialMesh()
+                android.util.Log.i("liuguang", "MESH: start -> $ok")
+            }
+            SpatialMeshManager.setVisible(true)
+        } else {
+            SpatialMeshManager.stop()
+            android.util.Log.i("liuguang", "MESH: stopped by user")
+        }
+    }
+
+    // 调试:启停空间网格
+    DockControl.debugToggleMesh = {
+        if (SpatialMeshManager.running) {
+            SpatialMeshManager.stop()
+            android.util.Log.i("liuguang", "MESH: stopped")
+        } else {
+            // 网格实体通过 content.addEntity 加入场景。
+            // 这里没有 content 引用,用 scene 里保存的 addEntity 回调。
+            val ok = scene.startSpatialMesh()
+            android.util.Log.i("liuguang", "MESH: start -> $ok")
+        }
+    }
+    DockControl.debugToggleMeshVisible = {
+        SpatialMeshManager.toggle()
+    }
+
     DockControl.debugRayCastCloseBtn = {
         scene.debugCloseButtonGeometry()
+    }
+
+    // 调试:尝试拖动别人的光团,验证被拒绝
+    DockControl.debugTryDragOtherOrb = {
+        val me = AuthState.currentUser.value
+        val other = MemoryListState.memories.firstOrNull { !it.isMine() }
+        if (other == null) {
+            android.util.Log.w("liuguang", "DRAG_TEST: 场景里没有别人的光团(user=$me)")
+        } else {
+            val root = scene.clusterRootOf(other.id)
+            if (root == null) {
+                android.util.Log.w("liuguang", "DRAG_TEST: 找不到实体 ${other.id}")
+            } else {
+                val before = root.components[TransformComponent::class.java]?.position
+                // 模拟一次明显的拖动(100px,约 4cm)
+                scene.moveCluster(root, 100f, 100f, 100f)
+                val after = root.components[TransformComponent::class.java]?.position
+                val moved = before != after
+                android.util.Log.i(
+                    "liuguang",
+                    "DRAG_TEST 目标=${other.id}(${other.ownerName()}) " +
+                        "before=$before after=$after moved=$moved " +
+                        "结论=${if (moved) "❌ 失败,被拖动了" else "✓ 正确,拒绝拖动"}",
+                )
+            }
+        }
     }
     // 调试:只打开菜单窗口(目标已在 MenuState.targetId 里)
     DockControl.debugOpenMenu = {        runCatching { navigator.closeWindowContainer("menu_window") }
@@ -3760,6 +3832,18 @@ internal class LightClusterScene {
     // 背景碰撞体:承接"长按空白处"的射线(空白处没有实体,射线打空,手势不触发)
     private var backgroundHitPlane: Entity? = null
 
+    /**
+     * 启动空间网格扫描(房间建模)。
+     *
+     * 用场景里已有的 addEntity 回调,不需要外部再传一次。
+     * @return 是否成功启动
+     */
+    fun startSpatialMesh(): Boolean {
+        val add = addEntity ?: return false
+        SpatialMeshManager.start(add)
+        return true
+    }
+
     fun bind(add: (Entity) -> Unit) {
         addEntity = add
         android.util.Log.i(
@@ -4168,6 +4252,12 @@ internal class LightClusterScene {
     // 拖动视频
     fun moveVideo(target: Entity, dxPx: Float, dyPx: Float, dzPx: Float) {
         val panel = findVideoPanel(target) ?: return
+        // ⚠️ 别人的光团的视频也不能拖(2026-12-13,和光团本体同一规则)
+        val ownerId = videoPanels.entries.firstOrNull { it.value == panel }?.key
+        if (ownerId != null) {
+            val mem = MemoryListState.memories.firstOrNull { it.id == ownerId }
+            if (mem != null && !mem.isMine()) return
+        }
         val t = panel.components[TransformComponent::class.java] ?: return
         val p = t.position
         val f = 0.0004f
@@ -4177,6 +4267,12 @@ internal class LightClusterScene {
     // 缩放视频(捏合)
     fun scaleVideo(target: Entity, scaleValue: Float) {
         val panel = findVideoPanel(target) ?: return
+        // ⚠️ 别人的视频也不能缩放(同上)
+        val ownerId = videoPanels.entries.firstOrNull { it.value == panel }?.key
+        if (ownerId != null) {
+            val mem = MemoryListState.memories.firstOrNull { it.id == ownerId }
+            if (mem != null && !mem.isMine()) return
+        }
         val t = panel.components[TransformComponent::class.java] ?: return
         val cur = t.scaleVector
         val s = (cur.x * scaleValue).coerceIn(0.2f, 6f)
@@ -4303,11 +4399,45 @@ internal class LightClusterScene {
     // 拖动光团(按实体),实现"想放哪拖到哪"
     fun moveCluster(target: Entity, dxPx: Float, dyPx: Float, dzPx: Float) {
         val cluster = clusters.firstOrNull { it.root == target } ?: return
+        // ══════════════════════════════════════════════════════════════
+        // ⚠️ 所有权校验(2026-12-13):**别人的光团不能拖动**
+        //
+        // 用户要求:「别人放置的光团,不能改变它的位置」
+        //
+        // 为什么这条必须加在**动作层**而不是只藏 UI:
+        //   拖动没有"按钮"可藏 —— 它是对着实体直接拖。
+        //   但光团一旦能被拖动,就等于:
+        //     · 别人公开的光团可以被挪到任意位置(篡改了"记忆发生的地点")
+        //     · 而「留光」的核心卖点就是"留在真实发生的地方",
+        //       位置被改掉,这个承诺就不成立了
+        //     · 而且位置会被 flushClusterPositions 写回本地存档
+        //       (虽然是别人的光团,本地副本位置也变了)
+        //
+        // 所以这里直接拒绝,并打一条日志(连续拖动会刷屏,所以只打一次)。
+        if (!cluster.memory.isMine()) {
+            if (otherClusterDragWarned.add(cluster.memory.id)) {
+                android.util.Log.w(
+                    "liuguang",
+                    "拒绝拖动别人的光团: ${cluster.memory.id} 属于 " +
+                        "${cluster.memory.ownerName()},不是当前用户" +
+                        "(${AuthState.currentUser.value})",
+                )
+            }
+            return
+        }
         val t = cluster.root.components[TransformComponent::class.java] ?: return
         val p = t.position
         val f = 0.0004f
         t.setPosition(Vector3(p.x + dxPx * f, p.y - dyPx * f, p.z + dzPx * f))
     }
+
+    /**
+     * 已经警告过"拖动别人光团"的 id 集合。
+     *
+     * 拖动是每帧都触发的高频事件,如果每次都打日志会刷屏到看不见别的信息。
+     * 用这个集合保证每个光团只警告一次 —— 排查时知道"被拒过"就够了。
+     */
+    private val otherClusterDragWarned = mutableSetOf<String>()
 
     fun scaleModel(scaleValue: Float) {
         val root = modelRoot ?: return
@@ -4692,6 +4822,11 @@ internal class LightClusterScene {
         var changed = false
         movedClusters.forEach { target ->
             val cluster = clusters.firstOrNull { it.root == target } ?: return@forEach
+            // ⚠️ 别人的光团不写回位置(2026-12-13)。
+            //    这是拖动校验的**第二道防线**:moveCluster 已经拒绝了拖动,
+            //    但万一有别的路径把实体标记成"已移动"(比如未来的新入口),
+            //    这里也不允许改别人的坐标 —— 位置是记忆的一部分。
+            if (!cluster.memory.isMine()) return@forEach
             val p = cluster.root.components[TransformComponent::class.java]?.position ?: return@forEach
             val idx = MemoryListState.memories.indexOfFirst { it.id == cluster.memory.id }
             if (idx < 0) return@forEach
@@ -5302,6 +5437,9 @@ internal class LightClusterScene {
      * 现在全部清干净,保证 next 次进入是全新状态。
      */
     fun destroy() {
+        // 空间网格:必须停掉,否则 MeshTrackingManager 还在跑,
+        // 会持续往已销毁的场景里加实体(内存泄漏 + 崩溃)
+        runCatching { SpatialMeshManager.stop() }
         clusters.forEach { runCatching { it.destroy() } }
         clusters.clear()
         modelRoot?.let { runCatching { it.destroy() } }

@@ -152,6 +152,30 @@ class LaunchActivity : SpatialLaunchActivity() {
                     android.util.Log.i("liuguang", "DEBUG_MAKE_VIDEO_ORB received")
                     com.liuguang.space.content.DockControl.debugMakeVideoOrb?.invoke()
                 }
+                "com.liuguang.DEBUG_TOGGLE_MESH" -> {
+                    // 调试专用:启停空间网格扫描(房间建模)
+                    //
+                    // 官方不开放摄像头原始数据,但提供系统已经扫好的空间网格。
+                    // 打开后能看到房间的线框/半透明轮廓,产生"回到这个空间"的感觉。
+                    //
+                    // 用法:adb shell am broadcast -a com.liuguang.DEBUG_TOGGLE_MESH
+                    android.util.Log.i("liuguang", "DEBUG_TOGGLE_MESH received")
+                    com.liuguang.space.content.DockControl.debugToggleMesh?.invoke()
+                }
+                "com.liuguang.DEBUG_TOGGLE_MESH_VISIBLE" -> {
+                    // 调试专用:显示/隐藏房间网格(不动扫描状态)
+                    android.util.Log.i("liuguang", "DEBUG_TOGGLE_MESH_VISIBLE received")
+                    com.liuguang.space.content.DockControl.debugToggleMeshVisible?.invoke()
+                }
+                "com.liuguang.DEBUG_TRY_DRAG_OTHER_ORB" -> {
+                    // 调试专用:尝试拖动**别人的**光团,验证被拒绝。
+                    //
+                    // 对应用户要求:「别人放置的光团,不能改变它的位置」。
+                    //
+                    // 用法:adb shell am broadcast -a com.liuguang.DEBUG_TRY_DRAG_OTHER_ORB
+                    android.util.Log.i("liuguang", "DEBUG_TRY_DRAG_OTHER_ORB received")
+                    com.liuguang.space.content.DockControl.debugTryDragOtherOrb?.invoke()
+                }
                 "com.liuguang.DEBUG_RAYCAST_CLOSE_BTN" -> {
                     // 调试专用:主动朝视频关闭按钮打一条射线,打印命中的实体名。
                     //
@@ -398,6 +422,21 @@ class LaunchActivity : SpatialLaunchActivity() {
         registerReceiver(
             debugReceiver,
             IntentFilter("com.liuguang.DEBUG_MAKE_VIDEO_ORB"),
+            Context.RECEIVER_EXPORTED,
+        )
+        registerReceiver(
+            debugReceiver,
+            IntentFilter("com.liuguang.DEBUG_TOGGLE_MESH"),
+            Context.RECEIVER_EXPORTED,
+        )
+        registerReceiver(
+            debugReceiver,
+            IntentFilter("com.liuguang.DEBUG_TOGGLE_MESH_VISIBLE"),
+            Context.RECEIVER_EXPORTED,
+        )
+        registerReceiver(
+            debugReceiver,
+            IntentFilter("com.liuguang.DEBUG_TRY_DRAG_OTHER_ORB"),
             Context.RECEIVER_EXPORTED,
         )
         registerReceiver(

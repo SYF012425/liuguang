@@ -1308,6 +1308,45 @@ fun SettingsWindowContent() {
         }
 
         Spacer(modifier = Modifier.height(20.dp))
+
+        // ---- 空间网格(房间建模)开关 ----
+        //
+        // 用户需求:「我想调用那些传感器来进行空间建模,然后放入 app 里面」
+        //           「我希望可打开这个,有一种回到这个空间的感觉」
+        //
+        // ⚠️ 说清楚能力边界,别让用户以为我们在偷摄像头:
+        //    App **拿不到**任何摄像头原始图像(6 个鱼眼 / RGB / dToF / 眼动红外
+        //    都只供系统内部使用)。但 PICO 会把系统扫好的**空间网格**交给应用,
+        //    用它就能把"房间的形状"显示出来 —— 这才是"回到这个空间"的来源。
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(text = "显示房间轮廓", fontSize = 20.sp, color = settingsInk)
+                Spacer(modifier = Modifier.height(5.dp))
+                Text(
+                    text = when {
+                        !SpatialMeshManager.running -> "扫描房间,把墙壁和地面的形状显示出来"
+                        SpatialMeshManager.meshCount.value == 0 ->
+                            "正在扫描…(走到不同位置让头显看清房间)"
+                        else ->
+                            "已扫描 ${SpatialMeshManager.meshCount.value} 个区域 · 像回到了这个空间"
+                    },
+                    fontSize = 14.sp,
+                    color = settingsInkDim,
+                )
+            }
+            Switch(
+                checked = SpatialMeshManager.running && SpatialMeshManager.visible.value,
+                onCheckedChange = { on ->
+                    SpatialMeshControl.toggle?.invoke(on)
+                },
+            )
+        }
+
+        Spacer(modifier = Modifier.height(20.dp))
         Button(
             onClick = {
                 nav.closeWindowContainer()
