@@ -778,8 +778,14 @@ fun HomeStage() {
             //    而且是在组合最开始、还没登录时跑的 —— 那时读的是 guest 存档。
             //    于是 cs 登录后场景里是空的,得重启 App 才能看到自己的光团。
             //    现在登录时强制重新加载,切账号也不会串(存档按用户名隔离)。
+            // ⚠️ 顺序很重要:先 enterScene() 把开关翻过来,再 reload。
+            //
+            //    reloadMemoriesForUser 内部最后会调 refreshClusterVisibility(),
+            //    如果那时 sceneEntered 还是 false,刚建好的光团会被判成"不该显示",
+            //    虽然紧接着 enterScene() 会再刷一次,但中间多一次无效的翻转,
+            //    而且日志容易看混。先翻开关再装配,一次到位。
+            scene.enterScene()
             scene.reloadMemoriesForUser(context)
-            scene.setClustersVisible(true)
             // 只在这里关一次。登录按钮的 onClick 里不再调 closeWindowContainer,
             // 否则重复关闭会让系统的窗口管理器状态错乱。
             navigator.closeWindowContainer("auth_window")
@@ -792,8 +798,7 @@ fun HomeStage() {
             scene.syncNearbyFromCloud(context)
         } else {
             // 退出登录 / 从没登录过:光团必须立刻全部消失。
-            // 显式再调一次,不依赖上面那个 LaunchedEffect 的执行顺序。
-            scene.setClustersVisible(false)
+            scene.leaveScene()
         }
     }
     // 窗口被关掉时同步关闭场景内容(见 MemoryWindowContent 里的监听)
@@ -3713,6 +3718,11 @@ internal class LightClusterScene {
             // 否则会出现"光团没了但名字还飘在空中"。
             cluster.setLabelVisible(actual)
         }
+        android.util.Log.i(
+            "liuguang",
+            "setClustersVisible(request=$visible) -> loggedIn=$loggedIn " +
+                "entered=$sceneEntered actual=$actual clusters=${clusters.size}",
+        )
     }
 
     /**
@@ -4913,7 +4923,22 @@ internal class LightClusterScene {
         // ★ 开场开始 = 用户还没进入场景,光团一律不许显示。
         //   这是「启动界面还有光团」的兜底:不管前面谁把可见性打开了,
         //   只要开场重新开始,就先关掉。
-        sceneEntered = false
+        //
+        // ⚠️ 注意:**不要**在这里改 sceneEntered(2026-12-13 修复)。
+        //
+        //   原来这里写 `sceneEntered = false`,造成一个很隐蔽的 bug:
+        //     用户「登录」→ 登录 LaunchedEffect 调 enterScene() (entered=true)
+        //                → 随后 showConfirmPage() 内部会调 beginIntro()
+        //                → entered 被重置成 false
+        //                → 云端光团到达时 refreshClusterVisibility 判定 actual=false
+        //     结果:登录后场景里一个光团都没有
+        //     (用户反馈「登录进入空间之后没有加载出空间里存在的光团」)
+        //
+        //   sceneEntered 的职责是"用户是否已确认进入",只有
+        //   enterScene() / leaveScene() 这两个显式入口能改它。
+        //   开场动画只是**视觉流程**,不该反过来决定"用户在哪"。
+        //   如果确实要回退,由调用方(IntroControl.replay / showConfirmPage)
+        //   显式调 leaveScene() —— 它们已经这么做了。
         clusters.forEachIndexed { i, c ->
             c.beginIntro()
         }
