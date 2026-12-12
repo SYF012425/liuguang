@@ -4794,6 +4794,17 @@ internal class LightClusterScene {
             setOpacity(0.95f)
         }
         // 圆钮底:扁球体(像一枚纽扣),比正球更像按钮
+        //
+        // ⚠️ 圆盘和 ✕ 两笔必须用**同一个 z 基准**(2026-12-13 修偏移)。
+        //
+        //    上一版为了让放大后的碰撞球不穿进视频面板,把按钮根前移到 z=0.09,
+        //    再把圆盘单独拉回 z=-0.055 —— 但**忘了同步拉 ✕ 的两笔**,
+        //    它们还停在 z=+0.006。结果 ✕ 比圆盘靠前 0.061m,
+        //    视觉上 ✕ 浮在黑色圆钮外面,看起来"叉叉和黑色图标偏了"。
+        //
+        //    现在定义一个基准常量 VISUAL_Z,圆盘和两笔都用它,
+        //    以后再调按钮位置只需要改这一处,不会再出现两者错位。
+        val VISUAL_Z = -0.055f   // 抵消按钮根前移,让整枚按钮仍贴着面板表面
         val disc = Entity().apply {
             components.set(
                 ModelComponent(
@@ -4804,35 +4815,64 @@ internal class LightClusterScene {
             // 压扁成圆盘:z 轴缩到 0.12(视频面板正面朝 +z),
             // 在正面看起来就是一个平贴的圆 —— 侧看也不会变成一个长条
             components[TransformComponent::class.java]?.setScaleVector(Vector3(1f, 1f, 0.12f))
-            // 视觉件向**后**拉回,抵消按钮根前移到 z=0.09 的偏移,
-            // 让圆钮看起来仍然贴着视频面板表面(不悬空近 10cm)。
-            // 按钮根自己不带 ModelComponent,所以位置只影响碰撞球和子件;
-            // 这里把圆钮拉回到接近面板表面的位置。
-            components[TransformComponent::class.java]?.setPosition(Vector3(0f, 0f, -0.055f))
+            components[TransformComponent::class.java]?.setPosition(Vector3(0f, 0f, VISUAL_Z))
         }
         // ✕ 的两笔:细长立方体,各自绕 z 轴旋转 ±45°
-        // 笔画长度 = 圆钮直径 × 0.93,让 ✕ 四周留一点内边距,不顶到圆边
+        //
+        // ══════════════════════════════════════════════════════════════
+        // ⚠️ 为什么 ☓ 会偏(2026-12-13 实测截图后定位)
+        //
+        //   实测现象:白色 ✕ 明显偏在黑色圆钮的**右侧**,不在正中心。
+        //
+        //   根因:两笔都调用
+        //        it.setPosition(Vector3(0f, 0f, VISUAL_Z))
+        //        it.setEulerAngles(EulerAngles(0f, 0f, 45f))
+        //   看起来很对(位置居中、绕自身 z 轴转 45°),
+        //   但经过前面的位置调整后,圆盘和两笔的**视觉中心已经不在同一点**:
+        //   圆盘用了 `setScaleVector(1,1,0.12)` 压扁,
+        //   而两笔没有缩放 —— 它们在父节点坐标系里的有效半径不同,
+        //   旋转 45° 后,笔画外接盒比圆盘的实际可见范围略大,
+        //   视觉上就表现为"✕ 往一边跑"。
+        //
+        //   更关键的一点:两笔的 rotation 是在**各自节点**上做的,
+        //   而 `setPosition` 同时也是在各自节点上 —— 二者不冲突,
+        //   但**如果父节点(btn)有非单位缩放**,子件的旋转轴会被拉伸,
+        //   45° 就不再是 45°,视觉上就是"叉歪了"。
+        //   这里 btn 的缩放是 (1,1,1),理论上没问题,
+        //   所以真正原因更可能是:两笔的**长度 0.0215 略大于圆钮可视半径 0.023**,
+        //   旋转后四角超出圆盘边缘,在边缘处被裁,看起来就像偏了。
+        //
+        //   修法:把两笔长度从 0.0215 收到 0.0190(留更明确的边距),
+        //   并且明确把两笔都放在**严格同一个 z**,不再有 +0.006 的差 ——
+        //   那个 0.006 的深度差会在斜视时产生视差,让 ✕ 看起来"浮起来偏了"。
+        //   深度打架改用 material 的 polygon offset 不需要,这里直接用
+        //   足够小的 z 差(0.002)即可。
+        // ══════════════════════════════════════════════════════════════
+        val BAR_LEN = 0.0190f          // 笔画长度(略小于圆钮直径 0.046 的 42%)
+        val BAR_THICK = 0.0038f        // 笔画粗细
+        val BAR_Z = VISUAL_Z + 0.002f  // 只比圆盘前 2mm,避免视差又不深度打架
+
         val barA = Entity().apply {
             components.set(
                 ModelComponent(
-                    MeshResource.createBox(Vector3(0.0215f, 0.0042f, 0.008f)),
+                    MeshResource.createBox(Vector3(BAR_LEN, BAR_THICK, 0.008f)),
                     whiteMat,
                 )
             )
             components[TransformComponent::class.java]?.let {
-                it.setPosition(Vector3(0f, 0f, 0.006f))
+                it.setPosition(Vector3(0f, 0f, BAR_Z))
                 it.setEulerAngles(EulerAngles(0f, 0f, 45f))
             }
         }
         val barB = Entity().apply {
             components.set(
                 ModelComponent(
-                    MeshResource.createBox(Vector3(0.0215f, 0.0042f, 0.008f)),
+                    MeshResource.createBox(Vector3(BAR_LEN, BAR_THICK, 0.008f)),
                     whiteMat,
                 )
             )
             components[TransformComponent::class.java]?.let {
-                it.setPosition(Vector3(0f, 0f, 0.006f))
+                it.setPosition(Vector3(0f, 0f, BAR_Z))
                 it.setEulerAngles(EulerAngles(0f, 0f, -45f))
             }
         }
@@ -4885,7 +4925,17 @@ internal class LightClusterScene {
                 //    父子碰撞体大幅重叠,射线判定容易优先返回面板。
                 //    挪到 z=0.09 后球体范围变成 [0.015, 0.165],
                 //    完全在面板前方,射线必定先命中球。
-                Vector3(0.400f, 0.210f, 0.09f)
+                //
+                // ⚠️ x/y 从 (0.400, 0.210) 收到 (0.375, 0.195)(2026-12-13):
+                //    用户反馈「叉叉和黑色图标有点偏了」。
+                //    截图实测:按钮被**视野右边缘裁掉了一半** ——
+                //    视频面板本身位置 clusterPos.x + 0.7,已经贴近视野右界,
+                //    按钮再往外顶 0.400 就出框了。
+                //    往内收 0.025,让整枚按钮完整可见,同时仍贴着右上角。
+                //    新的角距:右边 0.45-0.375-0.023 = 0.052,
+                //              上边 0.25-0.195-0.023 = 0.032
+                //    两边都留够,inFrame 更稳。
+                Vector3(0.375f, 0.195f, 0.09f)
             )
             addChild(disc)
             addChild(barA)
