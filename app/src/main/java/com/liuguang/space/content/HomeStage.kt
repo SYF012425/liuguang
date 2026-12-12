@@ -309,6 +309,9 @@ object MemoryListState {
     fun initFromStorage(context: android.content.Context) {
         if (initialized) return
         initialized = true
+        // ⚠️ 这里读的是"当前登录用户"的存档(MemoryStore.keyFor 内部按用户名取 key)。
+        //    启动时 AuthStore.currentUser 已经有值(上次登录缓存的),
+        //    所以正常重启能直接读到自己那份,不会读到 guest 的空存档。
         val saved = MemoryStore.load(context)
         memories.clear()
         if (saved.isNotEmpty()) {
@@ -316,6 +319,10 @@ object MemoryListState {
         } else if (SEED_DEMO_MEMORIES) {
             memories.addAll(demoMemories)
         }
+        android.util.Log.i(
+            "liuguang",
+            "MemoryListState.init: user=${AuthStore.currentUser(context)} memories=${memories.size}",
+        )
     }
 
     /** 任何增删改后调用,把最新列表落盘 */
@@ -676,13 +683,40 @@ fun HomeStage() {
         CloudApi.probe()
         CloudApi.refreshStats()
     }
-    // 已登录后重新显示光团;登出则隐藏
+    // ---- 光团可见性:唯一真相 = 有没有登录 ----
+    //
+    // ══════════════════════════════════════════════════════════════
+    // ⚠️ 这里修的是一个**隐私缺陷**(2026-12-12):
+    //    用户反馈「没登录时在登录窗口可以看见光团,把登录关闭还可以看见光团」。
+    //
+    //    根因是"可见性有两个写入口",而且顺序不确定:
+    //      入口 A:HomeStage 的 LaunchedEffect(currentUser) → setClustersVisible(false)
+    //      入口 B:LightCluster.endIntro() → root.enabled = true  (无条件!)
+    //              LightCluster.updateIntro() → root.enabled = true (无条件!)
+    //
+    //    开场结束/确认页都会调 endIntro(),它把光团强行点亮 ——
+    //    如果它比入口 A 晚执行(实际就是),光团就留在可见状态。
+    //    关掉登录窗口不会触发任何重算,所以"关了还能看见"。
+    //
+    //    修法不只是把 endIntro 改掉(那是治标),而是:
+    //      1) endIntro / updateIntro / bind / createMemory 全部改成读登录态;
+    //      2) 这里再加一路兜底:只要登录态变化(包括变成 null),就重新刷一次;
+    //      3) 把"未登录必须隐藏"写成 setClustersVisible 内部的断言式逻辑,
+    //         调用方传 true 也没用 —— 未登录时它永远只隐藏。
+    // ══════════════════════════════════════════════════════════════
     LaunchedEffect(AuthState.currentUser.value) {
         scene.setClustersVisible(AuthState.currentUser.value != null)
     }
-    // 登录/注册成功后:显示光团,并关掉认证窗口
+    // 登录/注册成功后:装载这个账号的存档、显示光团、关掉认证窗口
     LaunchedEffect(AuthState.currentUser.value) {
-        if (AuthState.currentUser.value != null) {
+        val user = AuthState.currentUser.value
+        if (user != null) {
+            // ⚠️ 必须先装**这个账号的**存档(2026-12-12 修复的串号缺陷)。
+            //    MemoryListState.initFromStorage 只跑一次(initialized 标记),
+            //    而且是在组合最开始、还没登录时跑的 —— 那时读的是 guest 存档。
+            //    于是 cs 登录后场景里是空的,得重启 App 才能看到自己的光团。
+            //    现在登录时强制重新加载,切账号也不会串(存档按用户名隔离)。
+            scene.reloadMemoriesForUser(context)
             scene.setClustersVisible(true)
             // 只在这里关一次。登录按钮的 onClick 里不再调 closeWindowContainer,
             // 否则重复关闭会让系统的窗口管理器状态错乱。
@@ -694,6 +728,10 @@ fun HomeStage() {
             // 这是"别人留下的光团"唯一的来源。失败(断网/服务器挂了)时
             // 回调会收到空列表,场景里只有自己的光团,App 照常可用。
             scene.syncNearbyFromCloud(context)
+        } else {
+            // 退出登录 / 从没登录过:光团必须立刻全部消失。
+            // 显式再调一次,不依赖上面那个 LaunchedEffect 的执行顺序。
+            scene.setClustersVisible(false)
         }
     }
     // 窗口被关掉时同步关闭场景内容(见 MemoryWindowContent 里的监听)
@@ -2946,15 +2984,26 @@ private class LightCluster(position: Vector3, var memory: Memory) {
         }
     }
 
+    /**
+     * 单独控制名字标签的可见性。
+     *
+     * 为什么要单独一个方法:标签是 root 的**子实体**,但 enabled 是各自的,
+     * 改父节点不会自动带上子节点。只关 root 会出现
+     * "光团没了、名字还飘在空中"的诡异画面。
+     */
+    fun setLabelVisible(visible: Boolean) {
+        label?.enabled = visible
+    }
+
     // ---- 开场:藏起来,等一颗颗飞入 ----
-    fun beginIntro() {
-        root.enabled = false
+    fun beginIntro() {        root.enabled = false
         orbMat.setOpacity(0f)
         root.components.remove(PointLightComponent::class.java)
         label?.enabled = false
         root.components[TransformComponent::class.java]?.setScaleVector(Vector3(0.12f, 0.12f, 0.12f))
         root.components[TransformComponent::class.java]?.setPosition(displayPos)
     }
+
 
     /**
      * 开场/确认页期间光团停留的位置。
@@ -2980,7 +3029,12 @@ private class LightCluster(position: Vector3, var memory: Memory) {
         val start = 3.55f + index * 0.17f
         val dur = 1.05f
         val raw = (t - start) / dur
-        if (raw < 0f) {
+        // ⚠️ 入场飞行动画期间也必须是"未登录就完全不出现"(2026-12-12 修复)。
+        //   原来这里无条件 root.enabled = true,所以即使没登录,
+        //   光团也会从黑暗中飞进来、亮起来、停在确认页 —— 隐私直接漏了。
+        //   现在把"是否登录"当成可见性的总开关,任何路径都不能绕过它。
+        val loggedIn = AuthState.currentUser.value != null
+        if (raw < 0f || !loggedIn) {
             root.enabled = false
             return
         }
@@ -3023,8 +3077,23 @@ private class LightCluster(position: Vector3, var memory: Memory) {
         tr?.setPosition(home)
         tr?.setScaleVector(Vector3(1f, 1f, 1f))
         orbMat.setOpacity(0.75f)
-        root.enabled = true
-        label?.enabled = true
+        // ⚠️ 这里**不能**无条件 root.enabled = true(2026-12-12 修复的隐私缺陷)。
+        //
+        //   原代码是 `root.enabled = true`,于是:
+        //     未登录 → 开场结束/确认页 → endIntro() → 光团被强行点亮,
+        //     用户「没登录也能在登录窗口后面看见光团」,关掉登录窗口更明显。
+        //
+        //   而 setClustersVisible(false) 是在另一条 LaunchedEffect 里调的,
+        //   执行顺序取决于组合时序 —— 谁最后跑谁说了算,
+        //   于是"隐藏"经常被这句话覆盖掉。这是典型的"状态有两个写入口"。
+        //
+        //   现在统一成一个规则:**光团是否可见,只由"有没有登录"决定**。
+        //   endIntro 只负责恢复位置/缩放/亮度,可见性交给 [setClustersVisible]。
+        //
+        //   未登录时保持隐藏;已登录时正常显示。
+        val loggedIn = AuthState.currentUser.value != null
+        root.enabled = loggedIn
+        label?.enabled = loggedIn
         // 恢复入场前的状态:默认不点亮(用户点开才亮)
         root.components.remove(PointLightComponent::class.java)
     }
@@ -3231,6 +3300,11 @@ internal class LightClusterScene {
                 val pos = mem.position() ?: positionForIndex(i)
                 android.util.Log.i("liuguang", "bind: cluster $i id=${mem.id} pos=(${pos.x},${pos.y},${pos.z}) fromSaved=${mem.position() != null}")
                 val cluster = LightCluster(pos, mem)
+                // ⚠️ 未登录时光团必须**从创建那一刻就是不可见的**(2026-12-12 修复)。
+                //    光团是隐私:没登录的人不该看到任何光团,哪怕是自己的。
+                //    LabelCluster 构造后默认 enabled=true,这里必须显式关掉,
+                //    否则启动瞬间(开场黑幕期间)会先亮一下再被 setClustersVisible 关掉。
+                cluster.root.enabled = false
                 add(cluster.root)
                 clusters += cluster
                 // 恢复这个光团的素材(照片/视频/音频),否则重启后只剩一个空光团
@@ -3239,6 +3313,11 @@ internal class LightClusterScene {
                 mem.audio?.let { restoreAudio(cluster, mem.id, it) }
             }
             android.util.Log.i("liuguang", "bind: clusters created = ${clusters.size}")
+            // ★ 创建完之后立刻按登录态定一次可见性。
+            //   这一步必须在这里做,而不是只靠 HomeStage 的 LaunchedEffect ——
+            //   因为 bind() 是在组合过程中同步执行的,而 LaunchedEffect 要等组合提交后
+            //   才跑;中间这段窗口期光团是可见的(实测截图能看到)。
+            setClustersVisible(AuthState.currentUser.value != null)
             // 不再创建"新建"/"设置"两个固定小球:
             // 入口统一到「长按空白处 → 竖向胶囊工具条」,场景更干净(用户要求)。
 
@@ -3321,9 +3400,102 @@ internal class LightClusterScene {
         android.util.Log.i("liuguang", "hitplane -> enabled=$enabled pos=(${pos.x},${pos.y},${pos.z})")
     }
 
-    /** 批量显示/隐藏所有光团(未登录时全部隐藏,保护隐私) */
+    /**
+     * 批量显示/隐藏所有光团。
+     *
+     * ⚠️ 这是光团可见性的**唯一出口**,而且未登录时是不可绕过的:
+     *    调用方即使传 visible=true,只要当前没登录,依然会隐藏。
+     *
+     * 为什么要做成"断言式"而不是老实的 setter:
+     *   光团是隐私。之前可见性有多个写入口(endIntro / updateIntro / bind /
+     *   这里),顺序不确定就漏了 —— 实测未登录能看到光团。
+     *   与其在每个入口都写一遍判断(以后加新入口还会漏),
+     *   不如把规则收在这一处:没登录 = 一定不可见。
+     */
     fun setClustersVisible(visible: Boolean) {
-        clusters.forEach { it.root.enabled = visible }
+        val loggedIn = AuthState.currentUser.value != null
+        val actual = visible && loggedIn
+        if (visible && !loggedIn) {
+            android.util.Log.w(
+                "liuguang",
+                "setClustersVisible(true) 被拒绝:未登录,光团保持隐藏(隐私设计)",
+            )
+        }
+        clusters.forEach { cluster ->
+            cluster.root.enabled = actual
+            // 标签是光团的子实体,但 enabled 是各自独立的,必须一起改,
+            // 否则会出现"光团没了但名字还飘在空中"。
+            cluster.setLabelVisible(actual)
+        }
+    }
+
+    /**
+     * 切换账号后重新装载这个账号的光团。
+     *
+     * ⚠️ 为什么必须有这个函数(2026-12-12 修复):
+     *    MemoryListState.initFromStorage 带了 `initialized` 标记,只跑一次,
+     *    而且是在组合最开始、**还没登录**时跑的 —— 那时读的是 guest 存档。
+     *    结果 cs 登录后场景是空的,必须重启 App 才能看到自己的光团。
+     *
+     *    这里先清掉场景里现有的光团实体(以及第 0 帧就同步进来的云端光团),
+     *    再从当前登录用户的存档重新建一遍。
+     *
+     * ⚠️ 时序陷阱(当天就踩了,别再踩):
+     *    这个函数由 LaunchedEffect(currentUser) 触发,而 LaunchedEffect
+     *    可能在 scene.bind() **之前**跑 —— 那时 addEntity 还是 null。
+     *    当时的实现先清空 MemoryListState.memories、后判断 addEntity,
+     *    于是:列表被清空 → 函数早退 → 没有重建实体 →
+     *    bind() 拿到的记忆数是 0 → **用户的光团全部凭空消失**。
+     *    现在把"addEntity 是否就绪"放在最前面判断,不做任何破坏性操作。
+     */
+    fun reloadMemoriesForUser(context: android.content.Context) {
+        // ⚠️ 必须先确认场景已 bind,再做任何破坏性操作(顺序不能反)
+        val add = addEntity
+        if (add == null) {
+            android.util.Log.w(
+                "liuguang",
+                "reloadMemoriesForUser: 场景还没 bind,跳过(交给 bind 自己从存档建)",
+            )
+            return
+        }
+
+        // 1) 拆掉现有的光团实体(不落盘、不 unshare —— 只是在换账号)
+        clusters.toList().forEach { c ->
+            val id = c.memory.id
+            runCatching { c.root.destroy() }
+            photoPanels.remove(id)?.let { runCatching { it.destroy() } }
+            videoPanels.remove(id)?.let { runCatching { it.destroy() } }
+            videoPlayers.remove(id)?.let { runCatching { it.close() } }
+            AudioState.controllers.remove(id)?.let { runCatching { it.close() } }
+            videoPrepared.remove(id)
+            videoCloseButtons.remove(id)?.let { runCatching { it.destroy() } }
+            videoControlPanels.remove(id)?.let { runCatching { it.destroy() } }
+            videoControlHitBoxes.remove(id)?.let { runCatching { it.destroy() } }
+            videoControlWorldPos.remove(id)
+        }
+        clusters.clear()
+        MemoryState.openIds.value = emptySet()
+
+        // 2) 从当前用户存档读光团
+        val saved = MemoryStore.load(context)
+        MemoryListState.memories.clear()
+        MemoryListState.memories.addAll(saved)
+
+        // 3) 重建实体
+        MemoryListState.memories.forEachIndexed { i, mem ->
+            val pos = mem.position() ?: positionForIndex(i)
+            val cluster = LightCluster(pos, mem)
+            cluster.root.enabled = true
+            add(cluster.root)
+            clusters += cluster
+            mem.image?.let { attachPhoto(cluster, it) }
+            mem.video?.let { attachVideo(cluster, it) }
+            mem.audio?.let { restoreAudio(cluster, mem.id, it) }
+        }
+        android.util.Log.i(
+            "liuguang",
+            "reloadMemoriesForUser: user=${AuthState.currentUser.value} memories=${MemoryListState.memories.size} clusters=${clusters.size}",
+        )
     }
 
     // 判断目标是否是某个光团的根实体
@@ -3608,6 +3780,11 @@ internal class LightClusterScene {
         )
         MemoryListState.memories.add(memory)
         val cluster = LightCluster(position, memory)
+        // 新建的光团同样遵守"未登录不可见"的规则。
+        // 现状:走到这里基本都是已登录(未登录进不了新建窗口),
+        // 但规则要统一 —— 让"可见性只看登录态"成为唯一真相,
+        // 以后加任何新入口都不会漏。
+        cluster.root.enabled = AuthState.currentUser.value != null
         add(cluster.root)
         clusters += cluster
         if (image != null) {
