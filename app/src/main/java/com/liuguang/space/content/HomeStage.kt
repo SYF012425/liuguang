@@ -4092,15 +4092,51 @@ internal class LightClusterScene {
                 }
             }
             // 2) 加入新的
+            //
+            // ══════════════════════════════════════════════════════════════
+            // ⚠️ 这里必须和 bind() / reloadMemoriesForUser() 做**完全一样的事**
+            //    (2026-12-12 修复的真实 bug):
+            //      用户反馈「其他用户的公开视频光团点不开」。
+            //
+            //    原实现只 addEntity(cluster.root),**没有挂任何素材** ——
+            //    照片、视频、音频全都没建。于是别人的光团在场景里
+            //    只是一个空的光球:点它能点亮,但没有视频面板、没有控制条、
+            //    没有关闭按钮,看起来就是"点不开"。
+            //
+            //    对比 bind() 有这三行:
+            //      mem.image?.let { attachPhoto(cluster, it) }
+            //      mem.video?.let { attachVideo(cluster, it) }
+            //      mem.audio?.let { restoreAudio(cluster, mem.id, it) }
+            //    新入口忘了跟着加 —— 这是"新代码路径漏掉旧逻辑"的典型。
+            //
+            //    更隐蔽的一点:video_control_$i 这些贴片是按
+            //    MemoryListState.memories 的**索引**声明的,
+            //    而云端光团是登录后才异步加进列表的 ——
+            //    贴片数量在组合时已经定死,新增的索引没有贴片。
+            //    所以控制条要等下一帧 LaunchedEffect(memories.size) 补注册
+            //    (那条逻辑已有,见 HomeStage 顶部)。
+            // ══════════════════════════════════════════════════════════════
             remote.forEach { mem ->
                 // 同一个 id 已经在"我的光团"里(自己上传的),不重复添加
                 if (MemoryListState.memories.none { it.id == mem.id }) {
-                    MemoryListState.memories.add(mem)
                     val pos = mem.position() ?: return@forEach
+                    MemoryListState.memories.add(mem)
                     val cluster = LightCluster(pos, mem)
+                    // 未登录不可能走到这里(fetchNearby 需要当前用户),
+                    // 但规则统一:可见性只看登录态。
+                    cluster.root.enabled = AuthState.currentUser.value != null
                     addEntity?.invoke(cluster.root)
                     clusters += cluster
-                    // 地图光团的名字标签也要补挂(下一帧由 LaunchedEffect 处理)
+                    // ★ 补挂素材 —— 少了这三行,别人的视频/照片/音频光团就是个空壳
+                    mem.image?.let { attachPhoto(cluster, it) }
+                    mem.video?.let { attachVideo(cluster, it) }
+                    mem.audio?.let { restoreAudio(cluster, mem.id, it) }
+                    android.util.Log.i(
+                        "liuguang",
+                        "cloud orb ${mem.id} (${mem.ownerName()}): " +
+                            "image=${mem.image != null} video=${mem.video != null} " +
+                            "audio=${mem.audio != null} model=${mem.model != null}",
+                    )
                 }
             }
         }
@@ -4113,13 +4149,26 @@ internal class LightClusterScene {
      * 我们无权也不应该替对方下线。
      */
     private fun removeClusterQuiet(cluster: LightCluster) {
+        val id = cluster.memory.id
         runCatching {
             cluster.root.destroy()
             clusters.remove(cluster)
-            photoPanels.remove(cluster.memory.id)?.destroy()
-            videoPanels.remove(cluster.memory.id)?.destroy()
-            videoPlayers.remove(cluster.memory.id)?.close()
-            AudioState.controllers.remove(cluster.memory.id)?.close()
+            photoPanels.remove(id)?.let { runCatching { it.destroy() } }
+            videoPanels.remove(id)?.let { runCatching { it.destroy() } }
+            videoPlayers.remove(id)?.let { runCatching { it.close() } }
+            AudioState.controllers.remove(id)?.let { runCatching { it.close() } }
+            AudioState.playingIds.value = AudioState.playingIds.value - id
+            AudioState.positions.remove(id)
+            AudioState.durations.remove(id)
+            // ★ 以下三样是 2026-12-12 补的:
+            //   原来只清了面板/播放器,漏了关闭按钮、控制条、控制条碰撞盒 ——
+            //   它们在场景里是**独立实体**,不随 cluster.root.destroy() 消失,
+            //   于是重新同步时新旧两套按钮会叠在一起(表现为"按钮越来越多")。
+            videoPrepared.remove(id)
+            videoCloseButtons.remove(id)?.let { runCatching { it.destroy() } }
+            videoControlPanels.remove(id)?.let { runCatching { it.destroy() } }
+            videoControlHitBoxes.remove(id)?.let { runCatching { it.destroy() } }
+            videoControlWorldPos.remove(id)
         }
     }
 
