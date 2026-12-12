@@ -278,6 +278,31 @@ class LaunchActivity : SpatialLaunchActivity() {
         super.onCreate(savedInstanceState)
         // 把启动函数暴露给全局,新建窗口点"照片"时调用
         PhotoPickerLauncher.launch = { pickPhoto.launch("image/*") }
+        // 手部追踪运行时权限(2026-12-13,为真机测试加)
+        //
+        // ⚠️ 这里只申请**手部追踪**这一项,和"手势点击"无关:
+        //   · 手势点击/捏合(Poke / DirectPinch / GazePinch)
+        //     由 detectSpatialPointerEvent 直接提供,**不需要权限**
+        //     —— 本项目的点击/拖动/缩放已经全部支持,手柄和手指都能用。
+        //   · 这个权限是"读取手部关节坐标"用的(画虚拟手、指尖精确碰撞)
+        //     本项目暂时没用到,但先申请好,真机上想补功能时不用重装。
+        //
+        // 重要:**申请失败不影响 App 任何功能**。
+        //   用户拒绝 → 手势点击照样能用,只是读不到关节数据。
+        //   所以这里不阻塞、不提示、失败也静默继续。
+        runCatching {
+            val perm = "com.picovr.permission.HAND_TRACKING"
+            if (androidx.core.content.ContextCompat.checkSelfPermission(this, perm)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) {
+                androidx.core.app.ActivityCompat.requestPermissions(this, arrayOf(perm), 1001)
+                android.util.Log.i("liuguang", "requested HAND_TRACKING permission")
+            } else {
+                android.util.Log.i("liuguang", "HAND_TRACKING permission already granted")
+            }
+        }.onFailure {
+            android.util.Log.w("liuguang", "HAND_TRACKING request skipped: ${it.message}")
+        }
         registerReceiver(
             debugReceiver,
             IntentFilter("com.liuguang.DEBUG_CONFIRM"),

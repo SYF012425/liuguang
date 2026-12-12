@@ -1511,6 +1511,36 @@ fun HomeStage() {
                 var pressX = 0f
                 var pressY = 0f
                 detectSpatialPointerEvent(context, targetedToEntity = TargetEntity.any()) { infos ->
+                    // ══════════════════════════════════════════════════════════
+                    // 【真机诊断】打印每一次空间指针事件的来源与命中目标
+                    //
+                    // 为什么加这个(2026-12-13):
+                    //   用户问「能不能用手指直接交互,还是只能用手柄」。
+                    //   官方文档确认:detectSpatialPointerEvent + TargetEntity.any()
+                    //   **会自动接收全部四种输入源**:
+                    //     DirectPinch(手指捏合) / Poke(手指戳) /
+                    //     GazePinch(视线+捏合) / RayBasedPinch(手柄射线)
+                    //   也就是说代码层面不需要任何额外开启。
+                    //
+                    //   但「代码支持」≠「设备当前真的开了手势」——
+                    //   PICO 系统设置里手部和手柄是两种交互模式,用户可能只启用了手柄。
+                    //   真机现场如果发现手柄能点、手指不能,就是系统设置的问题,
+                    //   不是 App 的 bug。
+                    //
+                    //   这条日志就是为了区分这两种情况:
+                    //     · 日志里出现 source=hand → 手指输入被收到了
+                    //     · 完全没日志,但手柄能操作 → 设备处于手柄模式
+                    // ══════════════════════════════════════════════════════════
+                    if (infos.isNotEmpty()) {
+                        val info = infos.first()
+                        val tgt = info.targetedEntity
+                        val tgtName = tgt?.let { runCatching { it.getName() }.getOrNull() }
+                        android.util.Log.i(
+                            "liuguang",
+                            "SPATIAL_INPUT down=${info.isDownEvent()} up=${info.isUpEvent()} " +
+                                "target=[${tgtName ?: "null"}] pos3d=${info.position3D}",
+                        )
+                    }
                     // 开场动画期间:吞掉所有场景点击/长按,避免误开窗口或把光团拖离原位。
                     // 确认页唯一出路 = 点到「进入空间」按钮本身(点面板别处无效)。
                     //

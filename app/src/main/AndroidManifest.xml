@@ -14,6 +14,30 @@
     -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!--
+        ══════════════════════════════════════════════════════════════════
+        手部追踪权限(2026-12-13 加,为 12/13 真机测试)
+
+        为什么要声明:
+          用户问「能不能用手指直接交互,还是只能用手柄」。
+          官方文档(《tracking_hand-tracking》)明确:
+            "The app must first request the com.picovr.permission.HAND_TRACKING
+             permission. The app can only access the user's hand data after
+             obtaining user authorization."
+          这是个 **runtime permission**,必须在运行时动态申请,光写 manifest 不够。
+
+        ⚠️ 重要区分(别搞混):
+          · **手势点击/捏合交互**(Poke / DirectPinch / GazePinch)
+            → 走 detectSpatialPointerEvent,**不需要**这个权限
+            → 本项目的点击/拖动/缩放已经全部支持,手柄和手势都能用
+          · **读取手部关节坐标**(自己画虚拟手、做指尖精确碰撞)
+            → 需要这个权限
+            → 本项目目前没用到,但先声明+申请,避免真机上想调试时来不及
+
+        声明它不会影响手柄操作:手柄射线是 RayBasedPinch,和手部追踪完全独立。
+        ══════════════════════════════════════════════════════════════════
+    -->
+    <uses-permission android:name="com.picovr.permission.HAND_TRACKING" />
     <application
         android:networkSecurityConfig="@xml/network_security_config"
         android:dataExtractionRules="@xml/data_extraction_rules"
