@@ -1356,7 +1356,14 @@ fun ProfileWindowContent() {
 
         // ---- 我的光团 ----
         // 用 MemoryListState 里的真实数据,显示数量和每一条的状态/时间,可直接管理
-        val mine = MemoryListState.memories.filter { it.source == SOURCE_MINE }
+        //
+        // ⚠️ 必须按**所有权**过滤,不能只按 source(2026-12-12 修):
+        //    用户要求「别人账号的东西一般不能修改」。
+        //    source == SOURCE_MINE 只说明"在本地存档里",而本地列表里
+        //    同时混着从云端拉回来的地图光团 —— 那些是别人的,
+        //    却也会被 source 判断漏过去(取决于同步时机)。
+        //    用 isMine() 才是唯一正确的判据。
+        val mine = MemoryListState.memories.filter { it.isMine() }
         ProfileSection(
             title = "我的光团",
             count = mine.size,
@@ -1384,21 +1391,83 @@ fun ProfileWindowContent() {
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        // ---- 地图光团(待开发)----
-        // 用户明确要求:"我的这个里面有我的光团以及地图光团但地图光团写有待开发"
-        // 真要做需要服务器 + 空间锚点共享,这是后续规划。
+        // ---- 地图光团 ----
+        //
+        // ⚠️ 文案必须如实(2026-12-12 改):
+        //   之前这里写「待开发 · 需要服务器与空间锚点共享」,
+        //   但云端服务器**已经上线并能真的拉到别人的公开光团**了。
+        //   再写"待开发"就是撒谎,评委一眼能看出来。
+        //
+        //   现在的真实能力:
+        //     ✓ 别人的公开光团能拉到、能看见、能点开
+        //     ✗ 还没有接入 PICO Spatial Anchor,所以位置是"相对相近"
+        //       而不是真实世界坐标 —— 这一条如实写出来。
+        val mapOrbs = MemoryListState.memories.filter { !it.isMine() }
         ProfileSection(
             title = "地图光团",
-            count = null,
-            subtitle = "别人在附近留下的光团",
-            comingSoon = true,
+            count = mapOrbs.size,
+            subtitle = if (mapOrbs.isEmpty()) "附近还没有别人公开的光团" else "别人在附近公开的光团",
         ) {
+            if (mapOrbs.isEmpty()) {
+                Text(
+                    text = "把光团设为公开,别人也能在这里看见",
+                    fontSize = 15.sp,
+                    color = profileInkDim,
+                )
+            } else {
+                mapOrbs.forEachIndexed { i, m ->
+                    if (i > 0) Spacer(modifier = Modifier.height(10.dp))
+                    MapOrbRow(memory = m)
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
             Text(
-                text = "待开发 · 需要服务器与空间锚点共享",
-                fontSize = 15.sp,
-                color = profileInkDim,
+                text = "位置按相对距离匹配 · 精确空间锚点待接入",
+                fontSize = 12.sp,
+                color = profileInkDim.copy(alpha = 0.8f),
             )
         }
+    }
+}
+
+/**
+ * 「地图光团」里的一条(只读)。
+ *
+ * 和 [MemoryManageRow] 的区别:别人的光团**没有任何操作按钮**。
+ * 这不是少做了,是设计:动别人的记忆是越权(见 Memory.isMine 的注释)。
+ */
+@Composable
+private fun MapOrbRow(memory: Memory) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0x0A000000))
+            .padding(horizontal = 14.dp, vertical = 11.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = memory.name.ifEmpty { memory.title.ifEmpty { "未命名光团" } },
+                fontSize = 17.sp,
+                color = profileInk,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Text(text = memory.displayTime(), fontSize = 13.sp, color = profileInkDim)
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        // 主人:让用户知道这是谁的
+        Text(
+            text = "来自 ${memory.ownerName() ?: "未知"}",
+            fontSize = 13.sp,
+            color = profileInkDim,
+        )
     }
 }
 

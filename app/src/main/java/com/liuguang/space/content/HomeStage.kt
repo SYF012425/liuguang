@@ -193,6 +193,32 @@ data class Memory(
         else -> null
     }
 
+    /**
+     * 这团光是**当前登录用户**自己的吗?
+     *
+     * ══════════════════════════════════════════════════════════════
+     * 用户要求:「如果是 test 光团,cs 账号下是看不见可改私密的,
+     *            别人账号的东西一般不能修改」
+     *
+     * 为什么必须按 owner 判断,而不能只看 source:
+     *   source 只区分"我留下的 / 从云端拉回来的",它是**本地视角**的标签,
+     *   不是所有权。真正的所有权只有 owner(用户名)一个来源。
+     *
+     * 判定规则:
+     *   1) owner 非空 → 直接和当前用户比对(最可靠);
+     *   2) owner 为空(旧存档)→ 退回看 source:
+     *        SOURCE_MINE = 本地存档里翻出来的,那就是自己账号的(存档按用户名隔离)
+     *        SOURCE_MAP  = 云端来的,一定不是自己的
+     *
+     * ⚠️ 未登录时一律返回 false:没登录的人没有任何可操作的东西。
+     * ══════════════════════════════════════════════════════════════
+     */
+    fun isMine(): Boolean {
+        val me = AuthState.currentUser.value ?: return false
+        val who = ownerName() ?: return false
+        return who == me
+    }
+
     /** 打包成 Vector3；任一坐标为 null 就返回 null */
     fun position(): Vector3? {
         val x = posX ?: return null
@@ -546,6 +572,22 @@ internal object DockControl {
      *   所以这种光团点下去不开窗口,看起来像"新建失败"。
      */
     var debugMakeEmptyTitleOrb: (() -> Unit)? = null
+    /**
+     * 调试专用:对**别人的光团**角色跑一遍所有越权操作,验证全部被拒绝。
+     *
+     * 对应用户要求:「别人账号的东西一般不能修改」。
+     * 模拟真机长按别人的光团后,依次尝试改私密 / 改内容 / 改名 / 删除,
+     * 正确行为是 logcat 里出现 4 条「拒绝 xxx」。
+     */
+    var debugTryHackOtherOrb: (() -> Unit)? = null
+    /**
+     * 调试专用:只负责打开菜单窗口(目标已由调用方设进 MenuState.targetId)。
+     *
+     * 为什么单独拆出来:菜单窗口里现在分"自己的"和"别人的"两种形态,
+     * 要分别截图验证。真机上长按别人的光团很难复现(得两个账号+空间锚点对齐),
+     * 所以给一条直接通道。
+     */
+    var debugOpenMenu: (() -> Unit)? = null
 }
 
 // 注:工具条已改为 WindowContainer("dock_window") 实现,
@@ -953,6 +995,52 @@ fun HomeStage() {
         }
     }
 
+    // 调试:只打开菜单窗口(目标已在 MenuState.targetId 里)
+    DockControl.debugOpenMenu = {
+        runCatching { navigator.closeWindowContainer("menu_window") }
+        navigator.openWindowContainer("menu_window")
+        android.util.Log.i("liuguang", "debugOpenMenu: target=${MenuState.targetId.value}")
+    }
+
+    // 调试:对别人的光团跑一遍越权操作,验证全部被拒绝
+    DockControl.debugTryHackOtherOrb = {
+        val me = AuthState.currentUser.value
+        // 找一个"不是当前用户"的光团(云端拉回来的地图光团最典型)
+        val other = MemoryListState.memories.firstOrNull { !it.isMine() }
+        if (other == null) {
+            android.util.Log.w(
+                "liuguang",
+                "HACK_TEST: 场景里没有别人的光团(user=$me)",
+            )
+        } else {
+            android.util.Log.i(
+                "liuguang",
+                "HACK_TEST 开始: 目标是 ${other.ownerName()} 的光团 ${other.id}" +
+                    "(原始 isPublic=${other.isPublic}),当前用户=$me",
+            )
+            // 1) 改可见性(用户点名的那条)
+            scene.toggleMemoryPublic(other.id)
+            // 2) 改内容
+            scene.updateMemory(
+                id = other.id, title = "被篡改的标题", quote = "被篡改的内容",
+                name = "被篡改的名字", image = null, audio = null,
+                model = null, video = null, isPublic = true,
+            )
+            // 3) 改名
+            scene.renameMemory(other.id, "被篡改")
+            // 4) 删除
+            scene.deleteMemory(other.id)
+            // 5) 校验:数据必须一个字节都没变
+            val after = MemoryListState.memories.firstOrNull { it.id == other.id }
+            android.util.Log.i(
+                "liuguang",
+                "HACK_TEST 结果: 还在=${after != null} " +
+                    "title=[${after?.title}] name=[${after?.name}] " +
+                    "isPublic=${after?.isPublic}",
+            )
+        }
+    }
+
     // 调试:真正打开第 N 个光团的内容窗口(走和真机点击完全相同的那条路径)
     DockControl.debugOpenMemoryWindow = { index ->        val mem = MemoryListState.memories.getOrNull(index)
         if (mem == null) {
@@ -1205,6 +1293,22 @@ fun HomeStage() {
         if (MenuState.deleteRequested.value) {
             val id = MenuState.targetId.value
             if (id != null) {
+                // ⚠️ 所有权校验(2026-12-12):只能删自己的光团。
+                //    菜单里已经把"别人的光团"那三个按钮藏掉了,
+                //    但这里**必须再校验一次** —— UI 藏起来的按钮不等于操作被禁止,
+                //    以后任何新入口(语音指令、快捷手势、调试广播)都可能直接设这个标志。
+                val target = MemoryListState.memories.firstOrNull { it.id == id }
+                if (target != null && !target.isMine()) {
+                    android.util.Log.w(
+                        "liuguang",
+                        "拒绝删除: ${id} 属于 ${target.ownerName()},不是当前用户" +
+                            "(${AuthState.currentUser.value})",
+                    )
+                    MenuState.deleteRequested.value = false
+                    MenuState.targetId.value = null
+                    navigator.closeWindowContainer("menu_window")
+                    return@LaunchedEffect
+                }
                 val index = MemoryListState.memories.indexOfFirst { it.id == id }
                 scene.deleteMemory(id)
                 if (index >= 0) navigator.closeWindowContainer("memory_window_$index")
@@ -1230,6 +1334,20 @@ fun HomeStage() {
             val id = MenuState.targetId.value
             if (id != null) {
                 val mem = MemoryListState.memories.firstOrNull { it.id == id }
+                // ⚠️ 所有权校验(2026-12-12):只能改自己的光团。
+                //    别人公开出来的光团可以看,但不能编辑 ——
+                //    改了会连内容一起被重新上传,等于篡改对方的记忆。
+                if (mem != null && !mem.isMine()) {
+                    android.util.Log.w(
+                        "liuguang",
+                        "拒绝编辑: $id 属于 ${mem.ownerName()},不是当前用户" +
+                            "(${AuthState.currentUser.value})",
+                    )
+                    MenuState.editRequested.value = false
+                    MenuState.targetId.value = null
+                    navigator.closeWindowContainer("menu_window")
+                    return@LaunchedEffect
+                }
                 if (mem != null) {
                     // 预填所有可编辑字段
                     CreateState.title.value =
@@ -1270,6 +1388,18 @@ fun HomeStage() {
             val id = MenuState.targetId.value
             if (id != null) {
                 val mem = MemoryListState.memories.firstOrNull { it.id == id }
+                // ⚠️ 所有权校验(2026-12-12):只能重命名自己的光团。
+                if (mem != null && !mem.isMine()) {
+                    android.util.Log.w(
+                        "liuguang",
+                        "拒绝重命名: $id 属于 ${mem.ownerName()},不是当前用户" +
+                            "(${AuthState.currentUser.value})",
+                    )
+                    MenuState.renameRequested.value = false
+                    MenuState.targetId.value = null
+                    navigator.closeWindowContainer("menu_window")
+                    return@LaunchedEffect
+                }
                 CreateState.name.value =
                     androidx.compose.ui.text.input.TextFieldValue(mem?.name ?: "")
                 CreateState.renameTargetId.value = id
@@ -2286,9 +2416,23 @@ fun AudioWindowContent(memory: Memory) {
 
 @Composable
 fun MenuWindowContent() {
+    val navigator = LocalSpatialNavigator.current
     // 当前目标光团的可见性(让用户进来就知道这团是公开还是私密)
     val targetId = MenuState.targetId.value
     val targetMem = MemoryListState.memories.firstOrNull { it.id == targetId }
+
+    // ══════════════════════════════════════════════════════════════
+    // 是不是别人的光团?
+    //
+    // 用户要求:「别人账号的东西一般不能修改」。
+    // 别人的光团只能"看",不能改、不能删、更不能改可见性 ——
+    // 把别人的私密光团改成公开,或者把公开的改成私密,都是在动别人的东西。
+    //
+    // 所以这个窗口有两种形态:
+    //   自己的   → 三个操作按钮(修改 / 重命名 / 删除)
+    //   别人的   → 没有任何操作按钮,只显示"这是 Ta 的光团"+ 关闭
+    // ══════════════════════════════════════════════════════════════
+    val isMine = targetMem?.isMine() == true
 
     Column(
         modifier = Modifier
@@ -2299,7 +2443,42 @@ fun MenuWindowContent() {
             .padding(horizontal = 28.dp, vertical = 22.dp),
         verticalArrangement = Arrangement.Top,
     ) {
-        Text(text = "光团操作", fontSize = 30.sp, color = Color.White)
+        Text(
+            text = if (isMine) "光团操作" else "Ta 的光团",
+            fontSize = 30.sp,
+            // ⚠️ 必须深色:menu_window 用的是 backgroundMaterial(Material.Regular),
+            //    乳白磨砂底(明度约 92%),白字几乎看不见 —— 这个坑已经踩了第七次。
+            //    formInk = #1F2A33(明度约 15%),三通道接近,不泛绿。
+            color = formInk,
+        )
+
+        // ---- 别人的光团:说明 + 只能关闭 ----
+        if (targetMem != null && !isMine) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = "这是 ${targetMem.ownerName() ?: "别人"} 留下的一团光",
+                fontSize = 17.sp,
+                color = formInk,
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                // 隐私说明:别人的私密光团本来就看不到,不需要特别强调「看不见私密的」,
+                // 直接说"只有 Ta 自己能改"更贴合用户想表达的规则。
+                text = "只有 Ta 自己能修改或删除",
+                fontSize = 15.sp,
+                color = formInkDim,
+            )
+            Spacer(modifier = Modifier.height(22.dp))
+            Button(
+                onClick = { navigator.closeWindowContainer("menu_window") },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                // Button 自带深色底 → 里面用白字才对
+                Text(text = "关闭", fontSize = 22.sp, color = Color.White)
+            }
+            return@Column
+        }
+
         // 状态行:公开 / 私密
         //
         // ⚠️ 文案必须如实描述当前能力(2026-12-10 修):
@@ -2313,7 +2492,7 @@ fun MenuWindowContent() {
                 text = if (targetMem.isPublic) "● 公开 · 其他人可见(分享已在开发中)"
                 else "○ 仅自己 · 只有你能看见",
                 fontSize = 15.sp,
-                color = Color.White.copy(alpha = 0.75f),
+                color = formInkDim,
             )
         }
         Spacer(modifier = Modifier.height(18.dp))
@@ -2323,7 +2502,7 @@ fun MenuWindowContent() {
             onClick = { MenuState.editRequested.value = true },
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text(text = "修改内容", fontSize = 22.sp)
+            Text(text = "修改内容", fontSize = 22.sp, color = Color.White)
         }
         Spacer(modifier = Modifier.height(14.dp))
 
@@ -2332,7 +2511,7 @@ fun MenuWindowContent() {
             onClick = { MenuState.renameRequested.value = true },
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text(text = "重命名", fontSize = 22.sp)
+            Text(text = "重命名", fontSize = 22.sp, color = Color.White)
         }
         Spacer(modifier = Modifier.height(14.dp))
 
@@ -2341,7 +2520,7 @@ fun MenuWindowContent() {
             onClick = { MenuState.deleteRequested.value = true },
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text(text = "删除", fontSize = 22.sp)
+            Text(text = "删除", fontSize = 22.sp, color = Color.White)
         }
     }
 }
@@ -3826,6 +4005,18 @@ internal class LightClusterScene {
         val idx = MemoryListState.memories.indexOfFirst { it.id == id }
         if (idx < 0) return
         val old = MemoryListState.memories[idx]
+        // ⚠️ 所有权校验(2026-12-12)。这是**最后一道闸门**,必须放在最前面:
+        //    改别人的光团不只是本地改坏,updateMemory 末尾还会把它
+        //    **重新上传到云端**(公开的会 shareMemory),等于篡改对方的记忆。
+        //    UI 已经藏掉按钮了,但底层不能依赖 UI。
+        if (!old.isMine()) {
+            android.util.Log.w(
+                "liuguang",
+                "拒绝 updateMemory: $id 属于 ${old.ownerName()}," +
+                    "不是当前用户(${AuthState.currentUser.value})",
+            )
+            return
+        }
         val cluster = clusters.firstOrNull { it.memory.id == id }
 
         // 1) 先把这个光团当前打开的内容收起来,避免改完后还挂着旧素材
@@ -3952,6 +4143,28 @@ internal class LightClusterScene {
         val idx = MemoryListState.memories.indexOfFirst { it.id == id }
         if (idx < 0) return
         val old = MemoryListState.memories[idx]
+        // ══════════════════════════════════════════════════════════════
+        // ⚠️ 所有权校验(2026-12-12)—— 用户点名的就是这条:
+        //    「如果是 test 光团,cs 账号下是看不见可改私密的」
+        //
+        //    这个函数把可见性翻转,并且**立刻同步云端**:
+        //      私密 → 公开:调 shareMemory,把**别人的**光团上传出去
+        //      公开 → 私密:调 unshareMemory,把**别人的**光团从云端下线
+        //    两种都是严重越权:
+        //      前者泄露了别人的隐私(别人本来只想在本地留着),
+        //      后者让别人公开的光团凭空消失。
+        //    而且服务器端只校验 token 属于谁 —— 这里用的是 cs 的 token,
+        //    传的是 test 的光团 id,服务器按 token 记 owner,
+        //    等于"cs 把一团内容存成了自己的"。必须在客户端拦住。
+        // ══════════════════════════════════════════════════════════════
+        if (!old.isMine()) {
+            android.util.Log.w(
+                "liuguang",
+                "拒绝 toggleMemoryPublic: $id 属于 ${old.ownerName()}," +
+                    "不是当前用户(${AuthState.currentUser.value})",
+            )
+            return
+        }
         val updated = old.copy(isPublic = !old.isPublic)
         MemoryListState.memories[idx] = updated
         clusters.firstOrNull { it.memory.id == id }?.memory = updated
@@ -4384,6 +4597,17 @@ internal class LightClusterScene {
     // 删除指定记忆的光团 + 从列表移除
     fun deleteMemory(id: String) {
         val cluster = clusters.firstOrNull { it.memory.id == id } ?: return
+        // ⚠️ 所有权校验(2026-12-12):别人的光团不能删。
+        //    地图光团(SOURCE_MAP)在本地只是云端数据的显示副本,
+        //    删了本地副本没意义,而且下次同步又会回来 —— 直接拒绝。
+        if (!cluster.memory.isMine()) {
+            android.util.Log.w(
+                "liuguang",
+                "拒绝 deleteMemory: $id 属于 ${cluster.memory.ownerName()}," +
+                    "不是当前用户(${AuthState.currentUser.value})",
+            )
+            return
+        }
         removeCluster(cluster)
     }
 
@@ -4392,6 +4616,15 @@ internal class LightClusterScene {
         val idx = MemoryListState.memories.indexOfFirst { it.id == id }
         if (idx < 0) return
         val old = MemoryListState.memories[idx]
+        // ⚠️ 所有权校验(2026-12-12):别人的光团不能改名。
+        if (!old.isMine()) {
+            android.util.Log.w(
+                "liuguang",
+                "拒绝 renameMemory: $id 属于 ${old.ownerName()}," +
+                    "不是当前用户(${AuthState.currentUser.value})",
+            )
+            return
+        }
         val updated = old.copy(name = newName)
         MemoryListState.memories[idx] = updated
         // 同步更新 cluster.memory 引用,保证后续判断(title/name)一致

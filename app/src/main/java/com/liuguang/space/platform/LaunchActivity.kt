@@ -172,6 +172,37 @@ class LaunchActivity : SpatialLaunchActivity() {
                     android.util.Log.i("liuguang", "DEBUG_MAKE_PUBLIC_ORB received")
                     com.liuguang.space.content.DockControl.debugMakePublicOrb?.invoke()
                 }
+                "com.liuguang.DEBUG_MENU_OTHER_ORB" -> {
+                    // 调试专用:直接弹出**别人的光团**的操作菜单,
+                    // 用于验证它只显示"这是 Ta 的光团 + 关闭",没有改/删按钮。
+                    //
+                    // 用法:adb shell am broadcast -a com.liuguang.DEBUG_MENU_OTHER_ORB
+                    android.util.Log.i("liuguang", "DEBUG_MENU_OTHER_ORB received")
+                    val other = com.liuguang.space.content.MemoryListState.memories
+                        .firstOrNull { !it.isMine() }
+                    if (other != null) {
+                        com.liuguang.space.content.MenuState.targetId.value = other.id
+                        android.util.Log.i(
+                            "liuguang",
+                            "DEBUG_MENU_OTHER_ORB: target=${other.id} owner=${other.ownerName()}",
+                        )
+                        com.liuguang.space.content.DockControl.debugOpenMenu?.invoke()
+                    } else {
+                        android.util.Log.w("liuguang", "DEBUG_MENU_OTHER_ORB: 没有别人的光团")
+                    }
+                }
+                "com.liuguang.DEBUG_TRY_HACK_OTHER_ORB" -> {
+                    // 调试专用:对**别人的光团**跑一遍越权操作,验证全部被拒绝。
+                    //
+                    // 对应用户要求:「别人账号的东西一般不能修改」。
+                    // 模拟真机长按别人的光团后,依次尝试
+                    // 改私密 / 改内容 / 改名 / 删除,正确行为是 4 条「拒绝」日志,
+                    // 且目标光团的数据一个字节都不变。
+                    //
+                    // 用法:adb shell am broadcast -a com.liuguang.DEBUG_TRY_HACK_OTHER_ORB
+                    android.util.Log.i("liuguang", "DEBUG_TRY_HACK_OTHER_ORB received")
+                    com.liuguang.space.content.DockControl.debugTryHackOtherOrb?.invoke()
+                }
                 "com.liuguang.DEBUG_MAKE_EMPTY_TITLE_ORB" -> {
                     // 调试专用:造一个**只有内容、没有标题**的光团。
                     //
@@ -305,6 +336,16 @@ class LaunchActivity : SpatialLaunchActivity() {
         registerReceiver(
             debugReceiver,
             IntentFilter("com.liuguang.DEBUG_MAKE_PUBLIC_ORB"),
+            Context.RECEIVER_EXPORTED,
+        )
+        registerReceiver(
+            debugReceiver,
+            IntentFilter("com.liuguang.DEBUG_MENU_OTHER_ORB"),
+            Context.RECEIVER_EXPORTED,
+        )
+        registerReceiver(
+            debugReceiver,
+            IntentFilter("com.liuguang.DEBUG_TRY_HACK_OTHER_ORB"),
             Context.RECEIVER_EXPORTED,
         )
         registerReceiver(
