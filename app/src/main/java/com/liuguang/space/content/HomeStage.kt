@@ -5370,7 +5370,38 @@ internal class LightClusterScene {
      *   私密光团是唯一例外(架构上就不上传,自然以本地为准)。
      * ══════════════════════════════════════════════════════════════
      */
+    /**
+     * 最近删除的公开光团 id → 删除时间戳。
+     *
+     * ⚠️ 防「删了又出现」(2026-12-13 真机实测):
+     *   unshare 是异步请求,30 秒周期同步可能赶在服务器处理前拉取,
+     *   nearby 里仍含这颗光团 → 全量重建把它复活。
+     *   同步时跳过 60 秒内删过的 id,给 unshare 留出到达时间。
+     */
+    private val recentlyDeletedIds = mutableMapOf<String, Long>()
+
+    /** 最近一次云端删除失败的提示(非 null 时 UI 可显示;成功删除会清空) */
+    val lastDeleteError = androidx.compose.runtime.mutableStateOf<String?>(null)
+
     private fun applyRemoteOrbs(remote: List<Memory>) {
+            // ── 第 0 步:过滤"我刚删过的"光团(2026-12-13 修「删了又出现」)──
+            //
+            //   竞态:删除时 unshare 是异步发的,30 秒周期同步可能赶在
+            //   服务器处理完成**之前**拉取 —— nearby 里仍含这颗光团,
+            //   全量重建会把它复活。
+            //
+            //   修法:删除时记录 id + 时间戳,60 秒内同步一律跳过它们
+            //   (60 秒足够 unshare 在最坏网络下到达服务器)。
+            //   过期条目顺手清掉,集合不会无限增长。
+            val now = System.currentTimeMillis()
+            recentlyDeletedIds.entries.removeAll { now - it.value > 60_000L }
+            val filtered = remote.filter { m ->
+                if (recentlyDeletedIds.containsKey(m.id)) {
+                    android.util.Log.i("liuguang", "sync: skip ${m.id} (recently deleted, unshare in flight)")
+                    false
+                } else true
+            }
+
             // ── 第 1 步:把所有"公开的"光团全部拆掉(自己的+别人的都是云端权威)──
             //
             //   判据用 isPublic,不用 source:
@@ -5381,7 +5412,7 @@ internal class LightClusterScene {
             val iter = MemoryListState.memories.iterator()
             while (iter.hasNext()) {
                 val m = iter.next()
-                if (m.isPublic) {
+                if (m.isPublic && !recentlyDeletedIds.containsKey(m.id)) {
                     clusters.firstOrNull { it.memory.id == m.id }?.let { removeClusterQuiet(it) }
                     iter.remove()
                     removedIds.add(m.id)
@@ -6132,8 +6163,21 @@ internal class LightClusterScene {
         // 云端没有它的记录,发 unshare 是无意义请求。
         val ctx = appContext
         if (wasPublic && ctx != null) {
-            CloudApi.unshareMemory(ctx, removedId)
-            android.util.Log.i("liuguang", "delete: unshare $removedId from cloud")
+            // 记录"刚删过",60 秒内的周期同步会跳过它(防复活,见 applyRemoteOrbs)
+            recentlyDeletedIds[removedId] = System.currentTimeMillis()
+            CloudApi.unshareMemory(ctx, removedId) { err ->
+                if (err != null) {
+                    // ⚠️ 云端删除失败必须让用户知道(2026-12-13 修「删不掉」):
+                    //    原实现静默失败 —— 本地没了但云端还在,下次同步光团复活,
+                    //    用户看到的就是"删了又出现/删不掉"。
+                    //    最常见原因:登录会话失效(token 没了)。
+                    android.util.Log.w("liuguang", "delete: $removedId cloud delete FAILED: $err")
+                    lastDeleteError.value = "云端删除失败:$err(该光团稍后可能重新出现)"
+                } else {
+                    android.util.Log.i("liuguang", "delete: $removedId unshared from cloud OK")
+                    lastDeleteError.value = null
+                }
+            }
         } else {
             android.util.Log.i("liuguang", "delete: $removedId was private, no cloud action")
         }

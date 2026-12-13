@@ -172,6 +172,16 @@ class LaunchActivity : SpatialLaunchActivity() {
                     android.util.Log.i("liuguang", "DEBUG_MAKE_VIDEO_ORB received")
                     com.liuguang.space.content.DockControl.debugMakeVideoOrb?.invoke()
                 }
+                "com.liuguang.DEBUG_DELETE_ORB" -> {
+                    // 调试专用:按 id 删除光团(走 ProfileControl.delete 真实路径:
+                    // 本地删除 + 云端 unshare + 防复活记录),验证「删了又出现」修复。
+                    // 用法:adb shell am broadcast -a com.liuguang.DEBUG_DELETE_ORB --es id u12345
+                    val delId = intent.getStringExtra("id") ?: ""
+                    android.util.Log.i("liuguang", "DEBUG_DELETE_ORB received id=$delId")
+                    if (delId.isNotEmpty()) {
+                        com.liuguang.space.content.ProfileControl.delete?.invoke(delId)
+                    }
+                }
                 "com.liuguang.DEBUG_LOAD_LARGEST_ROOM" -> {
                     // 调试专用:直接加载 files/roommesh 下最大的房间文件,
                     // 用于单独验证 PBR 真实模型渲染效果。
@@ -527,6 +537,11 @@ class LaunchActivity : SpatialLaunchActivity() {
         registerReceiver(
             debugReceiver,
             IntentFilter("com.liuguang.DEBUG_MAKE_VIDEO_ORB"),
+            Context.RECEIVER_EXPORTED,
+        )
+        registerReceiver(
+            debugReceiver,
+            IntentFilter("com.liuguang.DEBUG_DELETE_ORB"),
             Context.RECEIVER_EXPORTED,
         )
         registerReceiver(

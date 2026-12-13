@@ -268,20 +268,50 @@ internal object CloudApi {
      * 这里调 `/api/unshare`,服务器把该行 deleted 置 1,
      * 之后任何人的 nearby 查询都不会再返回它。
      */
-    fun unshareMemory(context: Context, memoryId: String) {
-        val token = token(context) ?: return
+    /**
+     * 从云端删除一个公开光团。
+     *
+     * 用户明确要求:「删除光团是否是真的删了而不是只是本地的」。
+     * 这里调 `/api/unshare`,服务器把该行 deleted 置 1,
+     * 之后任何人的 nearby 查询都不会再返回它。
+     *
+     * @param onResult 回调主线程:null=成功,非 null=失败原因。
+     *   ⚠️ 2026-12-13 真机实测修复「删不掉」:
+     *     原实现在**没有 token 时静默 return** —— 删除看起来成功(本地没了),
+     *     实际云端没删,下次同步光团复活。
+     *     现在把失败原因传出去,调用方必须让用户知道。
+     */
+    fun unshareMemory(context: Context, memoryId: String, onResult: ((String?) -> Unit)? = null) {
+        val token = token(context)
+        if (token == null) {
+            android.util.Log.w("liuguang", "cloud unshare $memoryId: NO TOKEN (未登录/会话丢失)")
+            onResult?.let { cb ->
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    cb("登录会话已失效,请重新登录后再删除")
+                }
+            }
+            return
+        }
         io.execute {
-            val res = request(
-                "/api/unshare",
-                JSONObject().apply {
-                    put("token", token)
-                    put("id", memoryId)
-                },
-            )
+            val body = JSONObject().apply {
+                put("token", token)
+                put("id", memoryId)
+            }
+            var res = request("/api/unshare", body)
+            if (res == null) {
+                // 第一次失败(可能超时):等 1.5 秒重试一次
+                android.util.Log.w("liuguang", "cloud unshare $memoryId failed, retrying...")
+                Thread.sleep(1500)
+                res = request("/api/unshare", body)
+            }
+            val err = if (res != null) null else (lastError.value ?: "网络异常")
             android.util.Log.i(
                 "liuguang",
-                "cloud unshare $memoryId: ${if (res != null) "ok" else lastError.value}",
+                "cloud unshare $memoryId: ${if (res != null) "ok" else "FAILED twice: $err"}",
             )
+            onResult?.let { cb ->
+                android.os.Handler(android.os.Looper.getMainLooper()).post { cb(err) }
+            }
         }
     }
 
