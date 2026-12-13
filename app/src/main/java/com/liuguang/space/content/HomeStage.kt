@@ -1363,14 +1363,21 @@ fun HomeStage() {
         // ---- 上传云端(仅公开光团) ----
         // 用户需求:「保存上传云端」
         // 私密光团的空间只留本地,公开光团的空间才上传 —— 和光团本体同一规则。
+        //
+        // ⚠️ 用 snapshotJsonAsync 而不是 snapshotJson(2026-12-13 修 ANR 风险):
+        //   几万顶点序列化要几十~几百毫秒,在主线程直接做会卡顿甚至 ANR。
+        //   异步版本在 IO 线程做完再回调主线程。
         val mem = MemoryListState.memories.firstOrNull { it.id == mid }
-        val json = SpatialMeshManager.snapshotJson()
-        if (mem?.isPublic == true && json != null) {
-            CloudApi.uploadRoomMesh(context, mid, json) { err ->
-                android.util.Log.i(
-                    "liuguang",
-                    "MESH: upload room to cloud -> ${err ?: "ok"}",
-                )
+        if (mem?.isPublic == true) {
+            SpatialMeshManager.snapshotJsonAsync { json ->
+                if (json != null) {
+                    CloudApi.uploadRoomMesh(context, mid, json) { err ->
+                        android.util.Log.i(
+                            "liuguang",
+                            "MESH: upload room to cloud -> ${err ?: "ok"}",
+                        )
+                    }
+                }
             }
         }
         // 停掉 tracking(网格实体保留 —— 用户刚扫完想看看效果)
@@ -1437,12 +1444,14 @@ fun HomeStage() {
                     f.writeText(data)
                 }
                 android.os.Handler(android.os.Looper.getMainLooper()).post {
-                    val n2 = SpatialMeshManager.loadMemoryRoom(context, memoryId, add)
+                    // ⚠️ loadMemoryRoom 的返回值恒为 0(内部协程异步加载),
+                    //    不能用它判成功。文件已经写下来了,直接加载 + 设为可见即可。
+                    SpatialMeshManager.loadMemoryRoom(context, memoryId, add)
                     android.util.Log.i(
                         "liuguang",
-                        "MESH: openMemoryRoom $memoryId -> downloaded, rebuilt $n2 meshes",
+                        "MESH: openMemoryRoom $memoryId -> downloaded, loading from local",
                     )
-                    if (n2 > 0) SpatialMeshManager.setVisible(true)
+                    SpatialMeshManager.setVisible(true)
                 }
             }
         }

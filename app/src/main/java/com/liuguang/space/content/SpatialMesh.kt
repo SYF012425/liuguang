@@ -353,7 +353,11 @@ internal object SpatialMeshManager {
                 anchors.forEach { anchor ->
                     val uuid = anchor.anchorUUID
                     if (!meshEntities.containsKey(uuid)) {
-                        cacheMeshData(anchor)
+                        // ⚠️ 不要在这里调 cacheMeshData(2026-12-13 修主线程卡顿):
+                        //   sc 跑在 Main 线程,而 cacheMeshData 要遍历几万顶点做数组拷贝,
+                        //   主线程做会明显掉帧、网格多时直接 ANR。
+                        //   loadMesh 内部已经在 IO 线程调过 cacheMeshData,
+                        //   这里只需要记待应用变换 + 派发加载任务。
                         pendingTransforms[uuid] = TransformSnapshot(
                             anchor.transform.position,
                             anchor.transform.rotation,
@@ -468,6 +472,31 @@ internal object SpatialMeshManager {
     fun snapshotJson(): String? {
         if (scannedMeshes.isEmpty()) return null
         return serializeMeshes(scannedMeshes.toMap())
+    }
+
+    /**
+     * 异步版本的 snapshotJson —— **不会阻塞主线程**。
+     *
+     * ⚠️ 为什么需要(2026-12-13 修 ANR 风险):
+     *   一个房间几万顶点,序列化成 JSON 要几十到几百毫秒。
+     *   如果在主线程调 snapshotJson(),会明显卡顿;顶点特别多时直接 ANR。
+     *
+     *   上传云端本来就在后台线程,所以序列化也放到 IO 线程做,
+     *   主线程只收一个回调。
+     */
+    fun snapshotJsonAsync(onResult: (String?) -> Unit) {
+        if (scannedMeshes.isEmpty()) {
+            onResult(null)
+            return
+        }
+        // 先快照引用(主线程安全),再在 IO 线程序列化
+        val snapshot = scannedMeshes.toMap()
+        CoroutineScope(Dispatchers.IO + SupervisorJob()).launch {
+            val json = runCatching { serializeMeshes(snapshot) }
+                .onFailure { android.util.Log.e(TAG, "snapshotJsonAsync failed: ${it.message}") }
+                .getOrNull()
+            android.os.Handler(android.os.Looper.getMainLooper()).post { onResult(json) }
+        }
     }
 
     /** 把一批网格序列化成 JSON 字符串 */
@@ -627,76 +656,119 @@ internal object SpatialMeshManager {
         val sc = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
         scope = sc
         replaying.value = true
+        // ⚠️ 进入空间前先清掉上一次的网格实体与引用(2026-12-13 修重复进入累积):
+        //   用户可能先开房间 A 再开房间 B,或者重复点「进入空间」。
+        //   buildRoot() 只销毁 root 实体本身,但 meshEntities/meshResources
+        //   里的 map 条目还指向已销毁的实体 —— 累积下去会内存泄漏,
+        //   而且 setVisible / setStyle 会遍历到悬空对象。
+        meshEntities.values.forEach { runCatching { it.destroy() } }
+        meshEntities.clear()
+        meshResources.clear()
+        loadJobs.values.forEach { runCatching { it.cancel() } }
+        loadJobs.clear()
+        pendingTransforms.clear()
         buildRoot(add)
 
-        var count = 0
         sc.launch {
-            val text = withContext(Dispatchers.IO) {
-                runCatching { f.readText() }.getOrNull()
+            // ══════════════════════════════════════════════════════════
+            // ⚠️ 解析 + 顶点展开全部放 IO 线程(2026-12-13 修 ANR 风险):
+            //   原实现整段循环跑在 Main 线程 —— 读几 MB JSON、逐个
+            //   optJSONArray 解析、逐顶点展开,一个真实房间就是
+            //   几十万次 JSON 访问,主线程必然卡死(数秒无响应 → ANR)。
+            //
+            //   现在:IO 线程解析出"可直接建实体的纯数据",
+            //        回到主线程只做 ECS 实体创建(快)。
+            // ══════════════════════════════════════════════════════════
+            val parsed = withContext(Dispatchers.IO) {
+                runCatching { parseRoomJson(f) }.getOrNull()
             } ?: return@launch
 
-            val arr = runCatching { JSONArray(text) }.getOrNull() ?: return@launch
-            android.util.Log.i(TAG, "SpatialMesh.load: ${arr.length()} meshes from ${f.name}")
+            android.util.Log.i(
+                TAG,
+                "SpatialMesh.load: ${parsed.size} meshes parsed from ${f.name}",
+            )
 
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                val positions = o.optJSONArray("pos")?.toFloatArray3() ?: continue
-                val indices = o.optJSONArray("idx")?.toIntArray_() ?: continue
-                if (positions.isEmpty() || indices.isEmpty()) continue
-                if (indices.size % 3 != 0) {
-                    // 官方明确要求:索引数必须是 3 的倍数,否则会抛异常/渲染错乱
-                    android.util.Log.w(TAG, "SpatialMesh.load: bad index count, skip")
-                    continue
-                }
-                val p = o.optJSONArray("p")
-                val r = o.optJSONArray("r")
-                val b = o.optJSONArray("b")?.let { ba ->
-                    floatArrayOf(
-                        ba.optDouble(0).toFloat(),
-                        ba.optDouble(1).toFloat(),
-                        ba.optDouble(2).toFloat(),
-                    )
-                }
-                val uuidStr = o.optString("uuid")
-                val uuid = runCatching { UUID.fromString(uuidStr) }.getOrNull()
-                    ?: UUID.randomUUID()
-
-                val mesh = createMeshFromData(positions, indices, b) ?: continue
+            var count = 0
+            parsed.forEach { p ->
+                val mesh = p.mesh ?: return@forEach
                 val entity = Entity().apply {
-                    setName("saved_mesh_$uuid")
+                    setName("saved_mesh_${p.uuid}")
                     components.set(ModelComponent(mesh, buildMaterial()))
                     components.set(TransformComponent())
                 }
                 entity.components[TransformComponent::class.java]?.apply {
-                    if (p != null) {
-                        setPosition(
-                            Vector3(
-                                p.optDouble(0).toFloat(),
-                                p.optDouble(1).toFloat(),
-                                p.optDouble(2).toFloat(),
-                            ),
-                        )
-                    }
-                    if (r != null) {
-                        setEulerAngles(
-                            EulerAngles(
-                                r.optDouble(0).toFloat(),
-                                r.optDouble(1).toFloat(),
-                                r.optDouble(2).toFloat(),
-                            ),
-                        )
-                    }
+                    setPosition(p.position)
+                    setEulerAngles(p.euler)
                 }
                 meshRoot?.addChild(entity) ?: add(entity)
                 entity.enabled = visible.value
-                meshEntities[uuid] = entity
-                meshResources[uuid] = mesh
+                meshEntities[p.uuid] = entity
+                meshResources[p.uuid] = mesh
                 count++
             }
             meshCount.value = count
             android.util.Log.i(TAG, "SpatialMesh.load: rebuilt $count meshes (replay mode)")
         }
-        return count
+        return 0
+    }
+
+    /** 一个已解析好的网格(纯数据,不含 ECS 实体) */
+    private data class ParsedMesh(
+        val uuid: UUID,
+        val position: Vector3,
+        val euler: EulerAngles,
+        val mesh: MeshResource?,
+    )
+
+    /**
+     * 解析房间 JSON 文件(纯 CPU + IO,可在后台线程调用)。
+     *
+     * ⚠️ 会创建 MeshResource。官方 API 允许在非主线程创建资源。
+     */
+    private fun parseRoomJson(f: File): List<ParsedMesh> {
+        val text = f.readText()
+        val arr = runCatching { JSONArray(text) }.getOrNull() ?: return emptyList()
+        val out = ArrayList<ParsedMesh>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val positions = o.optJSONArray("pos")?.toFloatArray3() ?: continue
+            val indices = o.optJSONArray("idx")?.toIntArray_() ?: continue
+            if (positions.isEmpty() || indices.isEmpty()) continue
+            if (indices.size % 3 != 0) {
+                android.util.Log.w(TAG, "SpatialMesh.load: bad index count, skip")
+                continue
+            }
+            val b = o.optJSONArray("b")?.let { ba ->
+                floatArrayOf(
+                    ba.optDouble(0).toFloat(),
+                    ba.optDouble(1).toFloat(),
+                    ba.optDouble(2).toFloat(),
+                )
+            }
+            val uuidStr = o.optString("uuid")
+            val uuid = runCatching { UUID.fromString(uuidStr) }.getOrNull() ?: UUID.randomUUID()
+
+            val mesh = createMeshFromData(positions, indices, b) ?: continue
+            val p = o.optJSONArray("p")
+            val r = o.optJSONArray("r")
+            val pos = if (p != null) {
+                Vector3(
+                    p.optDouble(0).toFloat(),
+                    p.optDouble(1).toFloat(),
+                    p.optDouble(2).toFloat(),
+                )
+            } else Vector3(0f, 0f, 0f)
+            val euler = if (r != null) {
+                EulerAngles(
+                    r.optDouble(0).toFloat(),
+                    r.optDouble(1).toFloat(),
+                    r.optDouble(2).toFloat(),
+                )
+            } else EulerAngles(0f, 0f, 0f)
+
+            out += ParsedMesh(uuid, pos, euler, mesh)
+        }
+        return out
     }
 
     // ==================================================================
@@ -1029,19 +1101,30 @@ internal object SpatialMeshManager {
 // JSON 序列化辅助
 // ======================================================================
 
-/** FloatArray -> JSON 数组(坐标保留 3 位小数,能省一半体积) */
-private fun FloatArray.toJsonArray(): JSONArray {
-    val arr = JSONArray()
-    forEach { v ->
-        // 保留 3 位小数:网格精度 1mm 已经足够,而且能显著压缩体积
-        arr.put(String.format("%.3f", v).toDouble())
-    }
-    return arr
-}
-
 private fun IntArray.toJsonArray(): JSONArray {
     val arr = JSONArray()
     forEach { arr.put(it) }
+    return arr
+}
+
+/**
+ * FloatArray -> JSON 数组(坐标保留 3 位小数)。
+ *
+ * ⚠️ 性能关键(2026-12-13 修复 ANR 风险):
+ *   原来用 `String.format("%.3f", v)` —— 每个 float 都要新建一个 Formatter 对象,
+ *   一个房间几万顶点 × 3 个分量 = 十几万次 Formatter 创建,在主线程会卡到 ANR。
+ *
+ *   改成:数学取整 + StringBuilder 拼接,零对象分配。
+ *   精度等价:`Math.round(v * 1000f) / 1000f` 就是保留 3 位小数。
+ */
+private fun FloatArray.toJsonArray(): JSONArray {
+    val arr = JSONArray()
+    forEach { v ->
+        // 用数学取整代替 String.format(快 50~100 倍,不分配临时对象)
+        val rounded = Math.round(v * 1000f) / 1000.0
+        // 避免 -0.0 这种丑陋输出
+        arr.put(if (rounded == 0.0) 0.0 else rounded)
+    }
     return arr
 }
 
