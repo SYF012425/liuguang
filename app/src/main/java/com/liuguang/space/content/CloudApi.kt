@@ -322,7 +322,12 @@ internal object CloudApi {
                 put("y", y)
                 put("z", z)
                 put("radius", radius)
-                put("excludeUser", me)
+                // ⚠️ 不再传 excludeUser(2026-12-13 真机实测修复):
+                //   旧语义"排除自己"导致换设备/重装后,自己上传的公开光团
+                //   两边都查不到(本地没存档 + 云端排除自己)→ 彻底丢失。
+                //   现在服务器返回全部公开光团,客户端按 owner 区分归属:
+                //     · owner == 自己 → 是"找回的自己的光团"(source 仍标 mine)
+                //     · owner != 自己 → 别人的(地图光团)
             }
             val res = request("/api/nearby", body)
             var list: MutableList<Memory>? = null
@@ -332,6 +337,8 @@ internal object CloudApi {
                 val arr: JSONArray = res.optJSONArray("memories") ?: JSONArray()
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
+                    val owner = o.optString("user")
+                    val isMine = owner == me
                     list += Memory(
                         id = o.optString("id"),
                         title = o.optString("title"),
@@ -347,13 +354,13 @@ internal object CloudApi {
                         posZ = o.optDouble("z", 0.0).toFloat(),
                         isPublic = true,
                         createdAt = o.optLong("createdAt", 0L),
-                        // 从云端来的,标记为"地图光团"
-                        source = SOURCE_MAP,
+                        // ⚠️ source 归属(2026-12-13 修正):
+                        //   自己的(含云端找回的)标 mine → 出现在「我的光团」区,可管理
+                        //   别人的标 map → 地图光团区,只读
+                        source = if (isMine) SOURCE_MINE else SOURCE_MAP,
                         // 主人:服务器 /api/nearby 返回的 user 字段(分享者用户名)。
-                        // 光团内容窗口里要显示"谁留下的",并支持点进主人主页。
-                        owner = o.optString("user"),
+                        owner = owner,
                         // 空间重建:服务器 hasRoom=true 时,约定用 "<id>.json" 作标记。
-                        // 内容窗口据此显示「进入空间」,点击时先查本地,没有再云端下载。
                         roomMesh = if (o.optBoolean("hasRoom", false)) "${o.optString("id")}.json" else null,
                     )
                 }

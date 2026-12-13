@@ -5350,81 +5350,81 @@ internal class LightClusterScene {
      *
      * 幂等:先清掉上次同步的地图光团,再添加新的。
      */
+    /**
+     * 用云端数据**全量重建**场景光团(云端为准,包括位置)。
+     *
+     * ══════════════════════════════════════════════════════════════
+     * 用户明确要求(2026-12-13):
+     *   「我需要全部光团以云端为准,包括光团的位置」
+     *
+     * 语义变化(重要,别回退):
+     *   · **全部公开光团** —— 自己的和别人的 —— 都以云端数据为准
+     *   · 位置、内容、素材一律用服务器返回值,本地一律让路
+     *   · 本地存档只保留**私密光团**(它们从不上传,云端也没有)
+     *
+     * 为什么这样改:
+     *   真机实测发现归属混乱的根源是"本地和云端两份数据互相打架":
+     *     · 本地拖过的位置 vs 云端分享时的位置 —— 谁对?
+     *     · 重装后本地丢了,云端还在 —— 恢复谁?
+     *   用户拍板:**云端是唯一事实源(single source of truth)**。
+     *   私密光团是唯一例外(架构上就不上传,自然以本地为准)。
+     * ══════════════════════════════════════════════════════════════
+     */
     private fun applyRemoteOrbs(remote: List<Memory>) {
-            // 1) 清掉上一次同步的地图光团
-            val oldMapIds = MemoryListState.memories
-                .filter { it.source == SOURCE_MAP }
-                .map { it.id }
-            if (oldMapIds.isNotEmpty()) {
-                oldMapIds.forEach { id ->
-                    clusters.firstOrNull { it.memory.id == id }?.let { removeClusterQuiet(it) }
-                    MemoryListState.memories.removeAll { it.id == id && it.source == SOURCE_MAP }
+            // ── 第 1 步:把所有"公开的"光团全部拆掉(自己的+别人的都是云端权威)──
+            //
+            //   判据用 isPublic,不用 source:
+            //     本地的 source 可能是 mine(自己建的)也可能被同步改过,
+            //     但只要是公开的,它的权威数据就在云端。
+            //   私密的(source=mine, isPublic=false)不在云端,必须保留。
+            val removedIds = mutableListOf<String>()
+            val iter = MemoryListState.memories.iterator()
+            while (iter.hasNext()) {
+                val m = iter.next()
+                if (m.isPublic) {
+                    clusters.firstOrNull { it.memory.id == m.id }?.let { removeClusterQuiet(it) }
+                    iter.remove()
+                    removedIds.add(m.id)
                 }
             }
-            // 2) 加入新的
+            if (removedIds.isNotEmpty()) {
+                android.util.Log.i("liuguang", "sync: removed ${removedIds.size} public orbs (cloud is source of truth)")
+            }
+
+            // ── 第 2 步:按云端数据原样重建(位置用服务器坐标,**不做避让**)──
             //
-            // ══════════════════════════════════════════════════════════════
-            // ⚠️ 这里必须和 bind() / reloadMemoriesForUser() 做**完全一样的事**
-            //    (2026-12-12 修复的真实 bug):
-            //      用户反馈「其他用户的公开视频光团点不开」。
-            //
-            //    原实现只 addEntity(cluster.root),**没有挂任何素材** ——
-            //    照片、视频、音频全都没建。于是别人的光团在场景里
-            //    只是一个空的光球:点它能点亮,但没有视频面板、没有控制条、
-            //    没有关闭按钮,看起来就是"点不开"。
-            //
-            //    对比 bind() 有这三行:
-            //      mem.image?.let { attachPhoto(cluster, it) }
-            //      mem.video?.let { attachVideo(cluster, it) }
-            //      mem.audio?.let { restoreAudio(cluster, mem.id, it) }
-            //    新入口忘了跟着加 —— 这是"新代码路径漏掉旧逻辑"的典型。
-            //
-            //    更隐蔽的一点:video_control_$i 这些贴片是按
-            //    MemoryListState.memories 的**索引**声明的,
-            //    而云端光团是登录后才异步加进列表的 ——
-            //    贴片数量在组合时已经定死,新增的索引没有贴片。
-            //    所以控制条要等下一帧 LaunchedEffect(memories.size) 补注册
-            //    (那条逻辑已有,见 HomeStage 顶部)。
-            // ══════════════════════════════════════════════════════════════
+            //   ⚠️ 去掉了 avoidOverlap:用户要求"位置以云端为准"。
+            //     如果自己的和别人的光团在云端就是同一坐标,
+            //     那就让他们重叠 —— 那是数据的真实样子。
+            //     (归属区分靠标签/我的页,不靠挪位置。)
             remote.forEach { mem ->
-                // ⚠️ 2026-12-13 修复:去重要同时比 id **和** owner。
-                //
-                // 旧实现只判 `it.id == mem.id`,隐患是:
-                //   如果服务器上别人的光团恰好和本地光团 id 相同
-                //   (跨设备/换账号后 id 空间并不保证全局唯一),
-                //   这条云端数据会被**静默丢弃**,而且不报错。
-                //   反过来更糟:如果本地那条是别人的,云端这条是自己的,
-                //   就会把"自己的"当成"已有的"而跳过,归属错乱。
-                //
-                // 现在的规则:同 id 且同 owner 才算重复;否则照常并入(由 UI 按 owner 区分)。
-                if (MemoryListState.memories.none { it.id == mem.id && it.owner == mem.owner }) {
-                    val raw = mem.position() ?: return@forEach
-                    // ⚠️ 2026-12-13 修复:「别的用户在同一位置放光团,我看的时候不对」。
-                    //
-                    //    云端光团直接用服务器坐标。如果两个账号在**同一个位置**各放了一团
-                    //    (极容易发生:都在房间中央、都用默认落点),
-                    //    两个球会**完全重叠**成一个 —— 看起来像"只有一团、而且点不开正确的那个",
-                    //    因为射线永远先命中离自己更近/更早加入的那个。
-                    //
-                    //    修法:装配前先算一个"避让位置" —— 和已在场的光团太近就沿圆弧错开。
-                    //    注意只改**显示坐标**,不改 Memory 里存的坐标(那是真实位置,不能动)。
-                    val pos = avoidOverlap(raw)
-                    MemoryListState.memories.add(mem.copy(posX = pos.x, posY = pos.y, posZ = pos.z))
-                    // spawnCluster 统一负责:注入可见性回调 + 挂素材 + 初始 hidden
-                    // (上一轮「别人的视频光团点不开」就是这里漏了挂素材)
-                    val cluster = spawnCluster(pos, mem)
-                    addEntity?.invoke(cluster.root)
-                    clusters += cluster
-                    android.util.Log.i(
-                        "liuguang",
-                        "cloud orb ${mem.id} (${mem.ownerName()}): " +
-                            "raw=(${raw.x},${raw.y},${raw.z}) shown=(${pos.x},${pos.y},${pos.z}) " +
-                            "image=${mem.image != null} video=${mem.video != null} " +
-                            "audio=${mem.audio != null} model=${mem.model != null}",
-                    )
-                }
+                val pos = mem.position() ?: return@forEach
+                // 云端坐标原样写入(不避让、不覆盖)
+                MemoryListState.memories.add(mem.copy(posX = pos.x, posY = pos.y, posZ = pos.z))
+                val cluster = spawnCluster(pos, mem)
+                addEntity?.invoke(cluster.root)
+                clusters += cluster
+                android.util.Log.i(
+                    "liuguang",
+                    "cloud orb ${mem.id} (${mem.ownerName()}): " +
+                        "pos=(${pos.x},${pos.y},${pos.z}) mine=${mem.isMine()} " +
+                        "image=${mem.image != null} video=${mem.video != null} " +
+                        "audio=${mem.audio != null} model=${mem.model != null}",
+                )
             }
-            // 装配完成后按当前规则刷一次可见性
+
+            // ── 第 3 步:落盘 ──
+            //
+            //   现在云端数据(自己的公开光团+别人的公开光团)都进列表了。
+            //   存档会包含:私密光团 + 全部公开光团的云端快照。
+            //   下次启动 bind() 先用存档恢复,再被一次同步覆盖成最新 —— 一致。
+            persistToStorage()
+            android.util.Log.i(
+                "liuguang",
+                "sync: rebuilt ${remote.size} orbs from cloud (source of truth), total memories=${MemoryListState.memories.size}",
+            )
+
+            // ── 第 4 步:刷新可见性 ──
             // (云端光团是异步到达的,可能在开场动画期间到达 —— 那时必须保持隐藏)
             refreshClusterVisibility()
     }
@@ -5567,10 +5567,19 @@ internal class LightClusterScene {
             if (idx < 0) return@forEach
             val old = MemoryListState.memories[idx]
             if (old.posX == p.x && old.posY == p.y && old.posZ == p.z) return@forEach
-            MemoryListState.memories[idx] = old.copy(posX = p.x, posY = p.y, posZ = p.z)
-            cluster.memory = MemoryListState.memories[idx]
+            val updated = old.copy(posX = p.x, posY = p.y, posZ = p.z)
+            MemoryListState.memories[idx] = updated
+            cluster.memory = updated
             android.util.Log.i("liuguang", "pos saved: ${old.id} -> (${p.x},${p.y},${p.z})")
             changed = true
+            // ★ 位置推回云端(2026-12-13,配合「全部光团以云端为准」):
+            //   既然云端是唯一事实源,自己拖动自己的公开光团后,
+            //   必须把新位置推上去 —— 否则下次同步又被云端旧位置覆盖回去。
+            //   私密光团不上传(云端没有它,本地位置就是权威)。
+            if (updated.isPublic) {
+                appContext?.let { CloudApi.shareMemory(it, updated) }
+                android.util.Log.i("liuguang", "pos pushed to cloud: ${updated.id}")
+            }
         }
         movedClusters.clear()
         if (changed) persistToStorage()
