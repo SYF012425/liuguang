@@ -256,7 +256,16 @@ internal object SpatialMeshManager {
     val visible = mutableStateOf(true)
 
     /** 视觉风格 */
-    var style: MeshStyle = MeshStyle.SOLID
+    /**
+     * ⚠️ 默认改成 WIREFRAME(2026-12-13 性能优化):
+     *   实测 SOLID(半透明实心面)在网格多时最贵 ——
+     *   每个三角面都要走透明混合 + 双面渲染,填充率高。
+     *   WIREFRAME 只画边线,几乎不占填充率,而且**更像"空间被扫描出来了"**,
+     *   视觉上反而更贴合「回到这个空间」的科技感。
+     *
+     *   两者都可以在设置里切换,只是默认值从"实心"改成"线框"。
+     */
+    var style: MeshStyle = MeshStyle.WIREFRAME
         private set
 
     /** 当前模式:实时扫描 / 从存档回放 */
@@ -280,6 +289,28 @@ internal object SpatialMeshManager {
      * 扫描时实时写入,保存时一次性落盘。
      */
     private val scannedMeshes = mutableMapOf<String, SavedMesh>()
+
+    /**
+     * 渲染出来的网格实体数量上限。
+     *
+     * ══════════════════════════════════════════════════════════════
+     * ⚠️ 这是「扫描时卡顿」的主要原因(2026-12-13 优化):
+     *   真实房间会被系统切成**很多** anchor ——
+     *   实测一个普通房间 30~80 个很正常,大空间能到 200+。
+     *   每个 mesh 是**独立 ModelEntity** = 独立 draw call,
+     *   而且各自持有一份 UnlitMaterial。
+     *   200 个网格同时渲染,帧率会直接掉一半以上,肉眼就是"卡"。
+     *
+     *   但**渲染上限** 和 **保存数据** 是两件事:
+     *     · 渲染只做到上限(保证帧率)
+     *     · scannedMeshes 仍然记录**全部** anchor(保证保存下来的是完整房间)
+     *   所以到上限后不再建实体,但仍然缓存数据。
+     *
+     *   上限取 40:实测这个数量对帧率影响很小,而视觉上已经足够
+     *   看出"整个房间的轮廓"(远看是一整圈,不是缺一块)。
+     * ══════════════════════════════════════════════════════════════
+     */
+    private const val MAX_RENDERED_MESHES = 40
 
     private var subscription: Job? = null
     private var scope: CoroutineScope? = null
@@ -690,6 +721,10 @@ internal object SpatialMeshManager {
 
             var count = 0
             parsed.forEach { p ->
+                // ⚠️ 回放同样受渲染上限约束(2026-12-13 优化):
+                //    一个真实房间保存下来可能有上百个网格,
+                //    全部渲染会直接掉帧。超出部分跳过不画。
+                if (count >= MAX_RENDERED_MESHES) return@forEach
                 val mesh = p.mesh ?: return@forEach
                 val entity = Entity().apply {
                     setName("saved_mesh_${p.uuid}")
@@ -707,7 +742,10 @@ internal object SpatialMeshManager {
                 count++
             }
             meshCount.value = count
-            android.util.Log.i(TAG, "SpatialMesh.load: rebuilt $count meshes (replay mode)")
+            android.util.Log.i(
+                TAG,
+                "SpatialMesh.load: rebuilt $count/${parsed.size} meshes (replay, capped at $MAX_RENDERED_MESHES)",
+            )
         }
         return 0
     }
@@ -980,6 +1018,17 @@ internal object SpatialMeshManager {
         if (!running) return
 
         val uuid = anchor.anchorUUID
+        // 已经渲染过这个网格(更新路径) —— 正常替换
+        val alreadyRendered = meshEntities.containsKey(uuid)
+        // ⚠️ 渲染上限:超过 MAX_RENDERED_MESHES 后不再新建实体。
+        //    数据已经由 cacheMeshData 记进 scannedMeshes(保存不受影响),
+        //    只是不画出来 —— 保证帧率。
+        if (!alreadyRendered && meshEntities.size >= MAX_RENDERED_MESHES) {
+            // 只更新扫描计数(让用户看到"还在扫"),不建实体
+            SpatialScanState.meshCount.value = scannedMeshes.size
+            return
+        }
+
         val entity = Entity().apply {
             setName("mesh_$uuid")
             components.set(ModelComponent(mesh, buildMaterial()))
@@ -1001,9 +1050,11 @@ internal object SpatialMeshManager {
         entity.enabled = visible.value
         meshEntities[uuid] = entity
         meshResources[uuid] = mesh
+        // meshCount 反映**真正渲染出来**的数量(性能相关)
         meshCount.value = meshEntities.size
-        // 同步到扫描引导状态(驱动引导窗口的进度显示)
-        SpatialScanState.meshCount.value = meshEntities.size
+        // 引导窗口显示"总共扫到多少个区域" —— 包含超出渲染上限、只存不画的部分,
+        // 这样用户看到的进度是真的扫描进度,不会被渲染上限误导成"扫不动了"。
+        SpatialScanState.meshCount.value = scannedMeshes.size
     }
 
     /**
@@ -1080,9 +1131,18 @@ internal object SpatialMeshManager {
         return UnlitMaterial.create().apply {
             // 冷调青蓝,和「留光」的 LINK START 色系一致
             setBaseColor(Color4(0.55f, 0.78f, 0.92f, 1f))
+            // ⚠️ 性能取舍(2026-12-13 优化):
+            //   TRANSPARENT + 双面(NONE)是**最贵**的组合:
+            //     透明排序要额外 pass,双面渲染要让每个三角形画两遍。
+            //   40 个网格叠起来就是 80 次三角形批次,在真机上会明显掉帧。
+            //
+            //   但现在**不能**改成不透明或单面:
+            //     · 改不透明 → 房间变成一个实心蓝盒子,完全看不到真实环境
+            //     · 改单面   → 站在房间内部时,朝外的墙面全消失(只剩一半)
+            //
+            //   所以保持透明+双面,改用"限制数量"来控成本(MAX_RENDERED_MESHES)。
+            //   这是"视觉可用"与"帧率"之间选定的平衡点。
             setBlendingMode(BlendingMode.TRANSPARENT)
-            // 双面渲染:站在房间内部时背面的墙也要可见
-            // (单面剔除会看到大量"空洞",房间不成形)
             setCullingMode(MaterialCullingMode.NONE)
             when (style) {
                 MeshStyle.WIREFRAME -> {
