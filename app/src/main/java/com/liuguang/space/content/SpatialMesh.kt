@@ -719,23 +719,102 @@ internal object SpatialMeshManager {
                 "SpatialMesh.load: ${parsed.size} meshes parsed from ${f.name}",
             )
 
+            // ══════════════════════════════════════════════════════════════
+            // 🔑 关键设计:显示成"你正前方的小型全息房间模型"
+            //
+            // ⚠️ 用户需求原话(2026-12-13):
+            //     「我要求的空间记录,是我要点开之后可以看见我记录那个时刻的空间」
+            //
+            //   第一版实现是"按原始坐标按原始尺寸渲染" —— 结果是**根本看不见**:
+            //     如果用户站在同一个房间点开,网格和他眼前的真实墙壁完全重合,
+            //     半透明的蓝线框贴在真实墙面上,肉眼无法分辨。
+            //     用户以为"没反应",但日志显示网格其实加载成功了。
+            //
+            //   所以改成:
+            //     1) 算网格整体包围盒的中心
+            //     2) 把中心移到用户正前方 1.2m、眼高 1.4m
+            //     3) 整体缩小到 0.28 倍 —— 一个约 1~2 米的"房间模型"悬在空中
+            //     4) 这样无论用户在哪个房间,都能清楚看到"这就是我记录的那个空间"
+            //
+            //   这比"重合成一模一样的环境"更符合产品语义:
+            //     记忆不是要覆盖现实,而是要在眼前**重现出来给你看**。
+            // ══════════════════════════════════════════════════════════════
+            val rendered = parsed.take(MAX_RENDERED_MESHES)
+            if (rendered.isEmpty()) {
+                meshCount.value = 0
+                return@launch
+            }
+
+            // 1) 算整体包围盒中心(用每个网格的 position 与其包围盒)
+            var minX = Float.MAX_VALUE; var minY = Float.MAX_VALUE; var minZ = Float.MAX_VALUE
+            var maxX = -Float.MAX_VALUE; var maxY = -Float.MAX_VALUE; var maxZ = -Float.MAX_VALUE
+            rendered.forEach { p ->
+                val pos = p.position
+                // 用 boundingBoxSize 估计该网格占据的范围
+                val hx = p.boxSize.x * 0.5f
+                val hy = p.boxSize.y * 0.5f
+                val hz = p.boxSize.z * 0.5f
+                if (pos.x - hx < minX) minX = pos.x - hx
+                if (pos.x + hx > maxX) maxX = pos.x + hx
+                if (pos.y - hy < minY) minY = pos.y - hy
+                if (pos.y + hy > maxY) maxY = pos.y + hy
+                if (pos.z - hz < minZ) minZ = pos.z - hz
+                if (pos.z + hz > maxZ) maxZ = pos.z + hz
+            }
+            val cx = (minX + maxX) * 0.5f
+            val cy = (minY + maxY) * 0.5f
+            val cz = (minZ + maxZ) * 0.5f
+            val spanX = (maxX - minX).coerceAtLeast(0.1f)
+            val spanY = (maxY - minY).coerceAtLeast(0.1f)
+            val spanZ = (maxZ - minZ).coerceAtLeast(0.1f)
+            val spanMax = maxOf(spanX, spanY, spanZ)
+
+            // 2) 自适应缩放:把房间收进约 1.6 米的模型尺寸
+            val targetSpan = 1.6f
+            val scale = (targetSpan / spanMax).coerceIn(0.05f, 1f)
+
+            // 3) 目标摆放位置:用户正前方 1.2m,眼高 1.4m
+            //    (Stage 坐标原点在脚下,所以 y=1.4 约等于站立时的眼高)
+            val targetPos = Vector3(0f, 1.4f, -1.2f)
+
+            android.util.Log.i(
+                TAG,
+                "SpatialMesh.load: room center=($cx,$cy,$cz) span=($spanX,$spanY,$spanZ) " +
+                    "scale=${"%.3f".format(scale)} -> placed at $targetPos",
+            )
+
+            // 4) 建"容器"实体承载整体缩放/位移,网格挂在它下面
+            //    这样每个网格仍然用自己相对 room center 的偏移,不用逐个改坐标
+            val container = Entity().apply {
+                setName("room_model_root")
+                components.set(TransformComponent())
+            }
+            container.components[TransformComponent::class.java]?.apply {
+                setScaleVector(Vector3(scale, scale, scale))
+                setPosition(targetPos)
+            }
+            meshRoot?.addChild(container) ?: add(container)
+
             var count = 0
-            parsed.forEach { p ->
-                // ⚠️ 回放同样受渲染上限约束(2026-12-13 优化):
-                //    一个真实房间保存下来可能有上百个网格,
-                //    全部渲染会直接掉帧。超出部分跳过不画。
-                if (count >= MAX_RENDERED_MESHES) return@forEach
+            rendered.forEach { p ->
                 val mesh = p.mesh ?: return@forEach
                 val entity = Entity().apply {
                     setName("saved_mesh_${p.uuid}")
                     components.set(ModelComponent(mesh, buildMaterial()))
                     components.set(TransformComponent())
                 }
+                // 相对 room center 的位置(这样缩放的枢轴就是房间中心)
                 entity.components[TransformComponent::class.java]?.apply {
-                    setPosition(p.position)
+                    setPosition(
+                        Vector3(
+                            p.position.x - cx,
+                            p.position.y - cy,
+                            p.position.z - cz,
+                        ),
+                    )
                     setEulerAngles(p.euler)
                 }
-                meshRoot?.addChild(entity) ?: add(entity)
+                container.addChild(entity)
                 entity.enabled = visible.value
                 meshEntities[p.uuid] = entity
                 meshResources[p.uuid] = mesh
@@ -744,7 +823,8 @@ internal object SpatialMeshManager {
             meshCount.value = count
             android.util.Log.i(
                 TAG,
-                "SpatialMesh.load: rebuilt $count/${parsed.size} meshes (replay, capped at $MAX_RENDERED_MESHES)",
+                "SpatialMesh.load: rebuilt $count/${parsed.size} meshes as floating model " +
+                    "(scale=$scale, capped at $MAX_RENDERED_MESHES)",
             )
         }
         return 0
@@ -755,6 +835,8 @@ internal object SpatialMeshManager {
         val uuid: UUID,
         val position: Vector3,
         val euler: EulerAngles,
+        /** 该网格的包围盒尺寸,用于计算整个房间的包围盒(摆放/缩放用) */
+        val boxSize: Vector3,
         val mesh: MeshResource?,
     )
 
@@ -804,7 +886,9 @@ internal object SpatialMeshManager {
                 )
             } else EulerAngles(0f, 0f, 0f)
 
-            out += ParsedMesh(uuid, pos, euler, mesh)
+            val box = if (b != null) Vector3(b[0], b[1], b[2]) else Vector3(1f, 1f, 1f)
+
+            out += ParsedMesh(uuid, pos, euler, box, mesh)
         }
         return out
     }

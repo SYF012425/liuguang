@@ -667,6 +667,13 @@ internal object DockControl {
      *   3) 调 finishScan 逻辑:保存 + 绑定 + 上传
      */
     var debugRecordRoomToLastOrb: (() -> Unit)? = null
+    /**
+     * 调试专用:直接对"第一个有空间的自己的光团"执行「进入空间」。
+     *
+     * 模拟器/真机上点 UI 太慢,这条直接走 SpatialMeshControl.openMemoryRoom,
+     * 用于验证悬浮房间模型是否正确重建 + 摆到正前方。
+     */
+    var debugEnterSpace: (() -> Unit)? = null
 }
 
 // 注:工具条已改为 WindowContainer("dock_window") 实现,
@@ -1505,6 +1512,21 @@ fun HomeStage() {
             "MESH: end-to-end record done, target=$newId " +
                 "roomMesh=${newId?.let { id -> MemoryListState.memories.firstOrNull { it.id == id }?.roomMesh }}",
         )
+    }
+    DockControl.debugEnterSpace = {
+        // 找一个绑定了空间的、自己的光团,直接走「进入空间」的真实路径
+        val target = MemoryListState.memories.firstOrNull {
+            it.isMine() && it.roomMesh != null
+        }
+        if (target == null) {
+            android.util.Log.w("liuguang", "ENTER_SPACE: 没有绑定空间的光团")
+        } else {
+            android.util.Log.i(
+                "liuguang",
+                "ENTER_SPACE: 进入 ${target.id} (roomMesh=${target.roomMesh})",
+            )
+            SpatialMeshControl.openMemoryRoom?.invoke(target.id)
+        }
     }
 
     DockControl.debugRayCastCloseBtn = {
@@ -3825,6 +3847,10 @@ private class LightCluster(position: Vector3, var memory: Memory) {
         components.set(InteractableComponent())
         components.set(
             CollisionComponent(
+                // ⚠️ 碰撞球 0.25m。真机实测(2026-12-13):手指点击能正常命中这个尺寸,
+                //   日志里 pointer up target=[anchor_xxx] 出现了多次 —— 命中没问题。
+                //   曾试图放大到 0.45 以"更好点",但那样会遮住 background_hitplane,
+                //   导致"长按空白处"失效。所以保持 0.25。
                 collisionShape = listOf(ShapeResource.createSphere(0.25f)),
                 physicsMaterial = PhysicsMaterialResource(),
             )

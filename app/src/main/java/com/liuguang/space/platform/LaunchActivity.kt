@@ -172,6 +172,12 @@ class LaunchActivity : SpatialLaunchActivity() {
                     android.util.Log.i("liuguang", "DEBUG_MAKE_VIDEO_ORB received")
                     com.liuguang.space.content.DockControl.debugMakeVideoOrb?.invoke()
                 }
+                "com.liuguang.DEBUG_ENTER_SPACE" -> {
+                    // 调试专用:直接对"绑定空间的光团"执行「进入空间」,
+                    // 验证悬浮房间模型是否正确重建 + 摆到正前方。
+                    android.util.Log.i("liuguang", "DEBUG_ENTER_SPACE received")
+                    com.liuguang.space.content.DockControl.debugEnterSpace?.invoke()
+                }
                 "com.liuguang.DEBUG_RECORD_ROOM_TO_LAST" -> {
                     // 调试专用:端到端验证「记录空间→保存绑定→上传」全流程。
                     // 模拟器扫描拿不到真网格,用假房间数据代替,但后续逻辑全真实。
@@ -515,6 +521,11 @@ class LaunchActivity : SpatialLaunchActivity() {
         registerReceiver(
             debugReceiver,
             IntentFilter("com.liuguang.DEBUG_MAKE_VIDEO_ORB"),
+            Context.RECEIVER_EXPORTED,
+        )
+        registerReceiver(
+            debugReceiver,
+            IntentFilter("com.liuguang.DEBUG_ENTER_SPACE"),
             Context.RECEIVER_EXPORTED,
         )
         registerReceiver(

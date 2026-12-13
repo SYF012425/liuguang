@@ -46,6 +46,15 @@ fun mainApp(scope: SpatialAppScope) =
                 id = "memory_window_$i",
                 resizeType = ContainerResizeType.ContentSize,
                 defaultCaptionBarType = CaptionBarType.AutomaticHide,
+                // ⚠️ 显式 Placement.none()(2026-12-13 真机实测修复):
+                //   真机上点开光团后窗口"看不见",查 dumpsys 发现:
+                //     mLastNonFullscreenBounds=Rect(1668, 356 - 2492, 1820)
+                //   而屏幕只有 1920 宽 —— 窗口被排到了**屏幕右侧外**。
+                //   原因:不声明 placement 时,PICO 会按"已存在窗口"的策略
+                //   把新窗口一路往右排,开几个之后就跑到视野外了。
+                //   Placement.none() 明确表示"不相对任何窗口定位",
+                //   系统就会把它放到用户正前方的默认位置。
+                placement = { com.pico.spatial.ui.foundation.dsl.Placement.none() },
             ) {
                 val mem = MemoryListState.memories.getOrNull(i)
                 PicoTheme {
@@ -100,6 +109,7 @@ fun mainApp(scope: SpatialAppScope) =
             id = "menu_window",
             resizeType = ContainerResizeType.ContentSize,
             defaultCaptionBarType = CaptionBarType.AutomaticHide,
+            placement = { com.pico.spatial.ui.foundation.dsl.Placement.none() },
         ) {
             PicoTheme {
                 Box(
@@ -132,6 +142,7 @@ fun mainApp(scope: SpatialAppScope) =
             id = "create_window",
             resizeType = ContainerResizeType.ContentSize,
             defaultCaptionBarType = CaptionBarType.AutomaticHide,
+            placement = { com.pico.spatial.ui.foundation.dsl.Placement.none() },
         ) {
             PicoTheme {
                 Box(
@@ -152,6 +163,7 @@ fun mainApp(scope: SpatialAppScope) =
             id = "settings_window",
             resizeType = ContainerResizeType.ContentSize,
             defaultCaptionBarType = CaptionBarType.AutomaticHide,
+            placement = { com.pico.spatial.ui.foundation.dsl.Placement.none() },
         ) {
             PicoTheme {
                 Box(
@@ -187,6 +199,7 @@ fun mainApp(scope: SpatialAppScope) =
             resizeType = ContainerResizeType.ContentSize,
             defaultCaptionBarType = CaptionBarType.AutomaticHide,
             enableMaterialBackground = false,
+            placement = { com.pico.spatial.ui.foundation.dsl.Placement.none() },
         ) {
             PicoTheme {
                 Box(
@@ -201,6 +214,7 @@ fun mainApp(scope: SpatialAppScope) =
             id = "me_window",
             resizeType = ContainerResizeType.ContentSize,
             defaultCaptionBarType = CaptionBarType.AutomaticHide,
+            placement = { com.pico.spatial.ui.foundation.dsl.Placement.none() },
         ) {
             PicoTheme {
                 Box(
@@ -227,6 +241,7 @@ fun mainApp(scope: SpatialAppScope) =
             id = "owner_window",
             resizeType = ContainerResizeType.ContentSize,
             defaultCaptionBarType = CaptionBarType.AutomaticHide,
+            placement = { com.pico.spatial.ui.foundation.dsl.Placement.none() },
         ) {
             PicoTheme {
                 Box(
@@ -256,6 +271,7 @@ fun mainApp(scope: SpatialAppScope) =
             id = "auth_window",
             resizeType = ContainerResizeType.ContentSize,
             defaultCaptionBarType = CaptionBarType.AutomaticHide,
+            placement = { com.pico.spatial.ui.foundation.dsl.Placement.none() },
         ) {
             PicoTheme {
                 Box(
@@ -286,6 +302,7 @@ fun mainApp(scope: SpatialAppScope) =
             id = "scan_window",
             resizeType = ContainerResizeType.ContentSize,
             defaultCaptionBarType = CaptionBarType.AutomaticHide,
+            placement = { com.pico.spatial.ui.foundation.dsl.Placement.none() },
         ) {
             PicoTheme {
                 Box(
