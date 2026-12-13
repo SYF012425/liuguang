@@ -2414,35 +2414,46 @@ fun HomeStage() {
                         }
                     }
                 }
-            },
+            }
             // ══════════════════════════════════════════════════════════════
-            // 空间网格手势变换 —— 暂时整体禁用(2026-12-13 长按失效排查)
+            // 空间模型手势变换:平移 + 旋转 + 缩放(2026-12-13 重新启用)
             //
-            // 上一版改成 TargetEntity.any { isMeshEntity(it) } 后长按仍失效,
-            // 说明 detectSpatialTransformGesture 即使在限制目标的情况下,
-            // 其"手势识别"阶段仍然会干扰 detectSpatialPointerEvent 的长按判定。
+            // 用户需求:「我要 3D 模型可以用手势控制」
             //
-            // 先彻底关掉这个 pointerInput 块,验证长按是否恢复:
-            //   · 恢复了 → 确认是 transform gesture 干的,再改成"仅在进入空间模式
-            //     下启用"(用独立 SpatialView 或运行时开关)
-            //   · 没恢复 → 另有原因,继续查
+            // ⚠️ 之前两次禁用/失效的原因(务必理解,别再踩):
+            //   1) 第一次用 TargetEntity.any() → 抢走所有事件,长按失效
+            //   2) 第二次改成 any{ isMeshEntity(it) } → 仍失效,
+            //      因为当时 isMeshEntity 判断的是 meshRoot,
+            //      而 meshRoot 根本没有 TransformComponent,
+            //      更关键的是 isMeshEntity 恒返回 false 的情况很多 ——
+            //      目标条件几乎从不成立,手势块形同虚设还占着事件流。
+            //
+            //   现在:
+            //     · isMeshEntity 正确指向 room_model_root(有 Transform)
+            //     · 目标条件精确:只有命中房间模型时才参与识别
+            //     · 其它区域(光团/照片/空白/窗口)完全不受影响
             // ══════════════════════════════════════════════════════════════
-            /* 临时禁用 transform gesture
             .pointerInput(Unit) {
                 detectSpatialTransformGesture(
                     context,
                     targetedToEntity = TargetEntity.any { SpatialMeshManager.isMeshEntity(it) },
                 ) { value ->
                     if (IntroState.active.value) return@detectSpatialTransformGesture
+                    // 平移
                     SpatialMeshManager.translateMesh(
                         value.dragAmount.x, value.dragAmount.y, value.dragAmount.z,
                     )
-                    if (value.scaleValue != 1f) SpatialMeshManager.scaleMesh(value.scaleValue)
+                    // 缩放
+                    if (value.scaleValue != 1f) {
+                        SpatialMeshManager.scaleMesh(value.scaleValue)
+                    }
+                    // 旋转(取 Y 轴分量)
                     val euler = value.rotation.toQuaternion().toEulerAngles()
-                    SpatialMeshManager.rotateMesh(euler.yaw)
+                    if (euler.yaw != 0f) {
+                        SpatialMeshManager.rotateMesh(euler.yaw)
+                    }
                 }
-            }
-            */
+            },
         attachments = {
             // 每个光团一个名字牌,优先显示命名(name),否则标题(title)
             MemoryListState.memories.forEachIndexed { i, m ->

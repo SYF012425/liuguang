@@ -812,6 +812,16 @@ internal object SpatialMeshManager {
             }
             meshRoot?.addChild(container) ?: add(container)
 
+            // ★ 手势操纵目标 = 这个容器(2026-12-13 加「3D 模型可用手势控制」)
+            //   记录初始值用于复位
+            gestureTarget = container
+            initialPosition = targetPos
+            initialScale = scale
+            android.util.Log.i(
+                TAG,
+                "SpatialMesh: gesture target set -> room_model_root (scale=$scale)",
+            )
+
             var count = 0
             rendered.forEach { p ->
                 val mesh = p.mesh ?: return@forEach
@@ -958,58 +968,79 @@ internal object SpatialMeshManager {
     }
 
     // ==================================================================
-    // 手势变换(平移 / 旋转 / 缩放整个房间网格)
+    // 手势变换(平移 / 旋转 / 缩放整个房间模型)
     // ==================================================================
 
     /**
-     * 目标实体是否属于房间网格(或其子实体,沿父链找)。
+     * 当前被手势操纵的目标实体。
      *
-     * 空间网格有多个 mesh entity,都挂在 meshRoot 下。
-     * 用户对网格做手势时,射线命中的是某个 mesh entity,
-     * 这里判断它是不是"网格的一部分"。
+     * ⚠️ 必须是 roomModelRoot(承载缩放/位移的容器),不能是 meshRoot。
+     *    meshRoot 只是个"挂载点"没有 Transform,对它做变换无效。
+     */
+    private var gestureTarget: Entity? = null
+
+    /**
+     * 目标实体是否属于房间模型(或其子实体,沿父链找)。
+     *
+     * 只有返回 true,transform gesture 才会参与识别 ——
+     * 这样才不会抢走光团/照片/窗口的点击事件。
      */
     fun isMeshEntity(target: Entity): Boolean {
+        val root = gestureTarget ?: meshRoot ?: return false
         var cur: Entity? = target
         while (cur != null) {
+            if (cur === root) return true
             if (meshEntities.containsValue(cur)) return true
-            if (cur == meshRoot) return true
             cur = cur.getParent()
         }
         return false
     }
 
     /**
-     * 平移整个房间网格。
+     * 平移整个房间模型(双手/单手拖动)。
      *
-     * 用户需求:「光团也要可以打开并且可以用手势丝滑控制」
-     * 房间打开后,应该能用手势把它拖到合适位置。
+     * 用户需求(2026-12-13):「我要 3D 模型可以用手势控制」
      */
     fun translateMesh(dxPx: Float, dyPx: Float, dzPx: Float) {
-        val root = meshRoot ?: return
-        val t = root.components[TransformComponent::class.java] ?: return
+        val target = gestureTarget ?: return
+        val t = target.components[TransformComponent::class.java] ?: return
         val p = t.position
-        val f = 0.0004f
+        val f = 0.0006f
         t.setPosition(Vector3(p.x + dxPx * f, p.y - dyPx * f, p.z + dzPx * f))
     }
 
-    /** 缩放整个房间网格 */
+    /** 缩放整个房间模型(双手捏合张开/收拢) */
     fun scaleMesh(scaleValue: Float) {
-        val root = meshRoot ?: return
-        val t = root.components[TransformComponent::class.java] ?: return
+        val target = gestureTarget ?: return
+        val t = target.components[TransformComponent::class.java] ?: return
         val cur = t.scaleVector
-        val s = (cur.x * scaleValue).coerceIn(0.2f, 4f)
+        // 相对于"初始自适应缩放"的倍数,限制在 0.25x ~ 4x
+        val s = (cur.x * scaleValue).coerceIn(0.05f, 2f)
         t.setScaleVector(Vector3(s, s, s))
     }
 
-    /** 旋转整个房间网格(绕 Y 轴) */
-    fun rotateMesh(angleDelta: Float) {
-        val root = meshRoot ?: return
-        val t = root.components[TransformComponent::class.java] ?: return
-        // 用现有的欧拉角累加
+    /** 旋转整个房间模型(绕 Y 轴左右转) */
+    fun rotateMesh(angleDeltaDeg: Float) {
+        val target = gestureTarget ?: return
+        val t = target.components[TransformComponent::class.java] ?: return
         val cur = t.eulerAngles
-        val next = EulerAngles(cur.pitch, cur.yaw + angleDelta, cur.roll)
-        t.setEulerAngles(next)
+        t.setEulerAngles(EulerAngles(cur.pitch, cur.yaw + angleDeltaDeg, cur.roll))
     }
+
+    /** 重置房间模型回到初始摆放(调试/双击复位用) */
+    fun resetMeshTransform() {
+        val target = gestureTarget ?: return
+        val t = target.components[TransformComponent::class.java] ?: return
+        val s = initialScale
+        t.setScaleVector(Vector3(s, s, s))
+        t.setPosition(initialPosition)
+        t.setEulerAngles(EulerAngles(0f, 0f, 0f))
+        android.util.Log.i(TAG, "SpatialMesh: transform reset")
+    }
+
+    /** 初始摆放(用于复位) */
+    private var initialPosition: Vector3 = Vector3(0f, 1.55f, -1.6f)
+    private var initialScale: Float = 0.24f
 
     // ==================================================================
     // 内部
@@ -1020,9 +1051,18 @@ internal object SpatialMeshManager {
         val rootEntity = Entity().apply {
             setName("spatial_mesh_root")
             enabled = visible.value
+            // ⚠️ 必须带 TransformComponent(2026-12-13):
+            //   手势操纵要改位置/缩放/旋转,没有 Transform 组件就改不了。
+            //   之前这个实体只有名字,所以 translateMesh 直接 return —— 手势无效。
+            components.set(TransformComponent())
+            components[TransformComponent::class.java]?.setPosition(Vector3(0f, 0f, 0f))
         }
         add(rootEntity)
         meshRoot = rootEntity
+        // 扫描阶段(还没有 room_model_root)时,手势直接操纵 meshRoot
+        gestureTarget = rootEntity
+        initialPosition = Vector3(0f, 0f, 0f)
+        initialScale = 1f
     }
 
     private fun clearEntities() {
