@@ -1407,8 +1407,13 @@ fun SettingsWindowContent() {
         // 用低饱和的红色调,和其他主操作区分开,避免误触
         Button(
             onClick = {
-                AuthControl.logout?.invoke()
+                // ⚠️ 顺序很重要(2026-12-13 修复"退出后按钮仍显示进入空间"):
+                //   1) 先清内存登录态 —— 确认页按钮的 logged 判断读的就是它,
+                //      必须在面板重组**之前**置空,否则按钮仍显示「进入空间」,
+                //      用户一点就直接免登录进场景了(真机实测复现)。
+                //   2) 再走 logout(清持久态 + 吊销 token + 回确认页)。
                 AuthState.currentUser.value = null
+                AuthControl.logout?.invoke()
                 nav.closeWindowContainer()
             },
             modifier = Modifier.fillMaxWidth(),
