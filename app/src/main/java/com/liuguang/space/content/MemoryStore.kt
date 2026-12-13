@@ -71,6 +71,15 @@ internal object MemoryStore {
     /** 读取已保存的记忆列表;没有数据时返回空列表(不返回演示数据) */
     fun load(c: Context): List<Memory> {
         val raw = sp(c).getString(keyFor(c), null) ?: return emptyList()
+        // 当前账号:用于给「主人字段为空」的旧存档补齐归属。
+        //
+        // ⚠️ 为什么在这里补、而不是在 Memory.ownerName() 里兜底(2026-12-13 修复):
+        //   存档 key 本身已经按账号隔离(见 keyFor 的 SHA-256 说明),
+        //   所以「读这份存档的人」就是「这份存档的主人」—— 在这里补是**有事实依据**的。
+        //   而 ownerName() 里兜底是**错的**:那个函数不知道数据来自谁的存档,
+        //   换账号时会把别人的光团认成新账号的。
+        //   职责分开:存档层负责把归属补全并落盘,判断层只看 owner 字段。
+        val currentUser = AuthStore.currentUser(c) ?: ""
         return runCatching {
             val arr = JSONArray(raw)
             buildList {
@@ -97,8 +106,8 @@ internal object MemoryStore {
                             createdAt = o.optLong("createdAt", 0L),
                             // 来源:旧存档没有 -> 我的光团
                             source = o.optString("source", SOURCE_MINE),
-                            // 主人:旧存档没有 -> 空串,由 Memory.ownerName() 退回当前用户
-                            owner = o.optString("owner", ""),
+                            // 主人:旧存档没有 -> **用当前账号补齐**(见下方说明)
+                            owner = o.optString("owner", "").ifEmpty { currentUser },
                             // 空间重建文件:旧存档没有 -> null
                             roomMesh = o.optStringOrNull("roomMesh"),
                         )

@@ -172,6 +172,12 @@ class LaunchActivity : SpatialLaunchActivity() {
                     android.util.Log.i("liuguang", "DEBUG_MAKE_VIDEO_ORB received")
                     com.liuguang.space.content.DockControl.debugMakeVideoOrb?.invoke()
                 }
+                "com.liuguang.DEBUG_LOAD_LARGEST_ROOM" -> {
+                    // 调试专用:直接加载 files/roommesh 下最大的房间文件,
+                    // 用于单独验证 PBR 真实模型渲染效果。
+                    android.util.Log.i("liuguang", "DEBUG_LOAD_LARGEST_ROOM received")
+                    com.liuguang.space.content.DockControl.debugLoadLargestRoom?.invoke()
+                }
                 "com.liuguang.DEBUG_ENTER_SPACE" -> {
                     // 调试专用:直接对"绑定空间的光团"执行「进入空间」,
                     // 验证悬浮房间模型是否正确重建 + 摆到正前方。
@@ -521,6 +527,11 @@ class LaunchActivity : SpatialLaunchActivity() {
         registerReceiver(
             debugReceiver,
             IntentFilter("com.liuguang.DEBUG_MAKE_VIDEO_ORB"),
+            Context.RECEIVER_EXPORTED,
+        )
+        registerReceiver(
+            debugReceiver,
+            IntentFilter("com.liuguang.DEBUG_LOAD_LARGEST_ROOM"),
             Context.RECEIVER_EXPORTED,
         )
         registerReceiver(

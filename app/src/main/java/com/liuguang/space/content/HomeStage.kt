@@ -210,8 +210,16 @@ data class Memory(
      *    换账号登录读的是另一份存档,拿不到别人的光团。
      */
     fun ownerName(): String? = when {
+        // ⚠️ 2026-12-13 修复:owner 为空时**不要**退回当前用户。
+        //
+        // 旧逻辑:owner 为空 → 返回 AuthState.currentUser.value
+        //   后果:换账号后,旧存档里 owner 为空的光团会被判定成"新账号的",
+        //   于是新账号能改/删别人的光团 —— 归属彻底错乱。
+        //   用户反馈"光团归属全是 bug"就是这个。
+        //
+        // 现在的规则:owner 为空 = **主人未知**,一律返回 null。
+        //   null 会让 isMine() 返回 false(谁都不能改),这是安全的方向。
         owner.isNotEmpty() -> owner
-        source == SOURCE_MINE -> AuthState.currentUser.value
         else -> null
     }
 
@@ -674,6 +682,13 @@ internal object DockControl {
      * 用于验证悬浮房间模型是否正确重建 + 摆到正前方。
      */
     var debugEnterSpace: (() -> Unit)? = null
+    /**
+     * 调试专用:直接按文件名加载房间网格(不依赖记忆条目)。
+     *
+     * 用途:测试 PBR 真实模型渲染效果时,记忆条目可能丢了但房间文件还在,
+     * 这条可以绕过列表、直接用最大的房间文件重建。
+     */
+    var debugLoadLargestRoom: (() -> Unit)? = null
 }
 
 // 注:工具条已改为 WindowContainer("dock_window") 实现,
@@ -878,6 +893,9 @@ fun HomeStage() {
     //    因为下面要调 intro.finishForLogin()。Kotlin 的局部变量作用域是按声明顺序的,
     //    放前面会编译不过(Unresolved reference: intro)。
     //    历史上一度放在前面(那时不需要 intro),这次修 bug 时往下挪的。
+    //
+    // 周期同步协程(登录态变化时重启/停止)
+    var syncJob: kotlinx.coroutines.Job? = null
     LaunchedEffect(AuthState.currentUser.value) {
         val user = AuthState.currentUser.value
         if (user != null) {
@@ -925,6 +943,28 @@ fun HomeStage() {
         } else {
             // 退出登录 / 从没登录过:光团必须立刻全部消失。
             scene.leaveScene()
+        }
+    }
+    // ══════════════════════════════════════════════════════════════
+    // 云端周期同步(2026-12-13 修复「都不同步」)
+    //
+    // 原来同步**只在登录成功那一瞬间**触发一次。后果:
+    //   A 账号登录后,B 才上传了新光团 → A 永远看不到,除非重登。
+    //   用户反馈「test 显示 cs 有光团但都不同步」。
+    //
+    // 现在登录期间每 30 秒拉一次。30 秒的权衡:
+    //   太短会频繁打服务器(演示时画面反复闪动),太长感觉不到"在同步"。
+    // 同步本身幂等(先清旧 MAP 光团再拉新的),重复调用安全。
+    // 登出后这个 effect 会被取消(currentUser 变 null → LaunchedEffect 判定不满足)。
+    // ══════════════════════════════════════════════════════════════
+    LaunchedEffect(AuthState.currentUser.value) {
+        if (AuthState.currentUser.value == null) return@LaunchedEffect
+        while (true) {
+            delay(30_000L)
+            // 每轮都重新确认:期间可能已经登出
+            if (AuthState.currentUser.value != null && IntroState.active.value.not()) {
+                scene.syncNearbyFromCloud(context)
+            }
         }
     }
     // 窗口被关掉时同步关闭场景内容(见 MemoryWindowContent 里的监听)
@@ -1526,6 +1566,27 @@ fun HomeStage() {
                 "ENTER_SPACE: 进入 ${target.id} (roomMesh=${target.roomMesh})",
             )
             SpatialMeshControl.openMemoryRoom?.invoke(target.id)
+        }
+    }
+    DockControl.debugLoadLargestRoom = {
+        // 直接找 files/roommesh 下最大的那个 json(通常是真实扫描的房间)
+        val dir = java.io.File(context.filesDir, "roommesh")
+        val largest = dir.listFiles()?.filter { it.name.endsWith(".json") }
+            ?.maxByOrNull { it.length() }
+        if (largest == null) {
+            android.util.Log.w("liuguang", "LOAD_ROOM: files/roommesh 下没有 json")
+        } else {
+            val add = scene.entityAdder()
+            if (add == null) {
+                android.util.Log.w("liuguang", "LOAD_ROOM: 场景未绑定")
+            } else {
+                android.util.Log.i(
+                    "liuguang",
+                    "LOAD_ROOM: 加载 ${largest.name} (${largest.length()/1024} KB)",
+                )
+                SpatialMeshManager.loadRoomFileForTest(largest, add)
+                SpatialMeshManager.setVisible(true)
+            }
         }
     }
 
@@ -4997,8 +5058,16 @@ internal class LightClusterScene {
             createdAt = now,
             source = SOURCE_MINE,
             isPublic = isPublic,
-            // 主人 = 当前登录用户(光团内容窗口里要显示"谁留下的")
-            owner = AuthState.currentUser.value ?: "",
+            // 主人 = 当前登录用户。
+            //
+            // ⚠️ 2026-12-13 修复:未登录时**不允许**创建光团,而不是写入空 owner。
+            //   旧写法 `AuthState.currentUser.value ?: ""` 会写出 owner="" 的光团,
+            //   这种"无主光团"后来会被任意账号认领(归属错乱的源头之一)。
+            //   正常流程走不到这里(未登录看不到场景),但防御性拦掉更安全。
+            owner = AuthState.currentUser.value ?: run {
+                android.util.Log.e("liuguang", "拒绝 createMemory:未登录,光团必须有主人")
+                return
+            },
         )
         MemoryListState.memories.add(memory)
         // spawnCluster 统一负责:注入可见性回调 + 挂素材(新建时素材由参数给出,
@@ -5182,8 +5251,17 @@ internal class LightClusterScene {
             //    (那条逻辑已有,见 HomeStage 顶部)。
             // ══════════════════════════════════════════════════════════════
             remote.forEach { mem ->
-                // 同一个 id 已经在"我的光团"里(自己上传的),不重复添加
-                if (MemoryListState.memories.none { it.id == mem.id }) {
+                // ⚠️ 2026-12-13 修复:去重要同时比 id **和** owner。
+                //
+                // 旧实现只判 `it.id == mem.id`,隐患是:
+                //   如果服务器上别人的光团恰好和本地光团 id 相同
+                //   (跨设备/换账号后 id 空间并不保证全局唯一),
+                //   这条云端数据会被**静默丢弃**,而且不报错。
+                //   反过来更糟:如果本地那条是别人的,云端这条是自己的,
+                //   就会把"自己的"当成"已有的"而跳过,归属错乱。
+                //
+                // 现在的规则:同 id 且同 owner 才算重复;否则照常并入(由 UI 按 owner 区分)。
+                if (MemoryListState.memories.none { it.id == mem.id && it.owner == mem.owner }) {
                     val pos = mem.position() ?: return@forEach
                     MemoryListState.memories.add(mem)
                     // spawnCluster 统一负责:注入可见性回调 + 挂素材 + 初始 hidden

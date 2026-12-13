@@ -11,7 +11,7 @@ import com.pico.spatial.core.ecs.resource.MaterialCullingMode
 import com.pico.spatial.core.ecs.resource.MeshModel
 import com.pico.spatial.core.ecs.resource.MeshResource
 import com.pico.spatial.core.ecs.resource.PolygonFillMode
-import com.pico.spatial.core.ecs.resource.UnlitMaterial
+import com.pico.spatial.core.ecs.resource.PhysicallyBasedMaterial
 import com.pico.spatial.core.math.Color4
 import com.pico.spatial.core.math.EulerAngles
 import com.pico.spatial.core.math.Vector3
@@ -265,7 +265,7 @@ internal object SpatialMeshManager {
      *
      *   两者都可以在设置里切换,只是默认值从"实心"改成"线框"。
      */
-    var style: MeshStyle = MeshStyle.WIREFRAME
+    var style: MeshStyle = MeshStyle.SOLID
         private set
 
     /** 当前模式:实时扫描 / 从存档回放 */
@@ -677,6 +677,16 @@ internal object SpatialMeshManager {
         return loadFromFile(f, add)
     }
 
+    /**
+     * 调试专用:直接加载指定的房间文件(不依赖记忆列表)。
+     *
+     * 用于单独验证 PBR 渲染效果 —— 记忆条目可能因为重装丢了,
+     * 但 files/roommesh 下的真实扫描文件还在。
+     */
+    fun loadRoomFileForTest(f: File, add: (Entity) -> Unit) {
+        loadFromFile(f, add)
+    }
+
     /** 从指定文件重建房间(通用实现) */
     private fun loadFromFile(f: File, add: (Entity) -> Unit): Int {
         if (!f.exists() || f.length() == 0L) {
@@ -769,13 +779,20 @@ internal object SpatialMeshManager {
             val spanZ = (maxZ - minZ).coerceAtLeast(0.1f)
             val spanMax = maxOf(spanX, spanY, spanZ)
 
-            // 2) 自适应缩放:把房间收进约 1.6 米的模型尺寸
-            val targetSpan = 1.6f
-            val scale = (targetSpan / spanMax).coerceIn(0.05f, 1f)
+            // 2) 自适应缩放(2026-12-13 调整:1.6m → 2.6m)
+            //
+            // ⚠️ 用户反馈「像一坨白盒子,分不清墙面」时发现:
+            //   原来 targetSpan=1.6m,而真实房间跨度 10.8m → scale=0.148。
+            //   40 个网格全部塞进 1.6 米的球里,面片互相重叠挤压,
+            //   加上双面渲染,彻底糊成一团白 —— 完全看不出房间结构。
+            //
+            //   放大到 2.6m:结构能看清,又不会大到挡住视线。
+            //   同时把下限提到 0.12,避免超大房间缩得太狠。
+            val targetSpan = 2.6f
+            val scale = (targetSpan / spanMax).coerceIn(0.12f, 1f)
 
-            // 3) 目标摆放位置:用户正前方 1.2m,眼高 1.4m
-            //    (Stage 坐标原点在脚下,所以 y=1.4 约等于站立时的眼高)
-            val targetPos = Vector3(0f, 1.4f, -1.2f)
+            // 3) 目标摆放位置:正前方 1.6m(放大后需要退远一点),眼高 1.55m
+            val targetPos = Vector3(0f, 1.55f, -1.6f)
 
             android.util.Log.i(
                 TAG,
@@ -1153,6 +1170,7 @@ internal object SpatialMeshManager {
         positions: FloatArray,
         indices: IntArray,
         boxSize: FloatArray?,
+        needNormals: Boolean = true,
     ): MeshResource? {
         if (positions.size < 9 || indices.isEmpty()) return null
         if (indices.size % 3 != 0) return null
@@ -1167,7 +1185,26 @@ internal object SpatialMeshManager {
             verts.add(Vector3(positions[i], positions[i + 1], positions[i + 2]))
             i += 3
         }
-        val model = MeshModel(positions = verts, triangleIndices = indices.toList())
+
+        // ══════════════════════════════════════════════════════════════
+        // 🔑 算法线(2026-12-13,为了"真实模型"观感)
+        //
+        // ⚠️ 官方 caution 明确:用 PhysicallyBasedMaterial 必须提供法线,
+        //   否则光照完全错误(整面全黑或全亮,看不出立体)。
+        //
+        // 做法:逐三角形算法线(叉积),再累加到三个顶点,最后归一化
+        //   → 这叫"平滑法线"(smooth normals),相邻面过渡自然,
+        //     比逐面法线(flat)更像真实墙面/地板。
+        //
+        // 复杂度 O(三角形数),几万三角面大约几毫秒,且全程在 IO 线程。
+        // ══════════════════════════════════════════════════════════════
+        val normals: List<Vector3>? = if (needNormals) computeNormals(verts, indices) else null
+
+        val model = MeshModel(
+            positions = verts,
+            triangleIndices = indices.toList(),
+            normals = normals,
+        )
 
         val bounds = if (boxSize != null && boxSize.size >= 3) {
             BoundingBox(
@@ -1185,6 +1222,60 @@ internal object SpatialMeshManager {
         }.getOrNull()
     }
 
+    /**
+     * 由三角形索引计算每个顶点的平滑法线。
+     *
+     * 算法:
+     *   1) 遍历每个三角形,算两条边的叉积 → 面法线(长度 = 2×面积)
+     *   2) 把这个面法线累加到该三角形的三个顶点上
+     *   3) 最后逐个顶点归一化
+     *
+     * 未归一化的叉积直接累加,相当于按面积加权 ——
+     * 大三角形对法线的贡献更大,这符合直觉,也能避免小三角形噪声。
+     */
+    private fun computeNormals(verts: List<Vector3>, indices: IntArray): List<Vector3> {
+        val n = verts.size
+        val nx = FloatArray(n)
+        val ny = FloatArray(n)
+        val nz = FloatArray(n)
+
+        var t = 0
+        while (t + 2 < indices.size) {
+            val i0 = indices[t]
+            val i1 = indices[t + 1]
+            val i2 = indices[t + 2]
+            t += 3
+            if (i0 >= n || i1 >= n || i2 >= n) continue
+
+            val p0 = verts[i0]
+            val p1 = verts[i1]
+            val p2 = verts[i2]
+            // 两条边
+            val ax = p1.x - p0.x; val ay = p1.y - p0.y; val az = p1.z - p0.z
+            val bx = p2.x - p0.x; val by = p2.y - p0.y; val bz = p2.z - p0.z
+            // 叉积 = 面法线(长度与面积成正比)
+            val cx = ay * bz - az * by
+            val cy = az * bx - ax * bz
+            val cz = ax * by - ay * bx
+
+            // 累加到三个顶点(面积加权)
+            nx[i0] += cx; ny[i0] += cy; nz[i0] += cz
+            nx[i1] += cx; ny[i1] += cy; nz[i1] += cz
+            nx[i2] += cx; ny[i2] += cy; nz[i2] += cz
+        }
+
+        // 归一化
+        val out = ArrayList<Vector3>(n)
+        for (i in 0 until n) {
+            val len = kotlin.math.sqrt(nx[i] * nx[i] + ny[i] * ny[i] + nz[i] * nz[i])
+            out.add(
+                if (len > 1e-6f) Vector3(nx[i] / len, ny[i] / len, nz[i] / len)
+                else Vector3(0f, 1f, 0f), // 退化三角形给个朝上的默认值
+            )
+        }
+        return out
+    }
+
     private fun computeBounds(verts: List<Vector3>): BoundingBox {
         var minX = Float.MAX_VALUE; var minY = Float.MAX_VALUE; var minZ = Float.MAX_VALUE
         var maxX = -Float.MAX_VALUE; var maxY = -Float.MAX_VALUE; var maxZ = -Float.MAX_VALUE
@@ -1200,41 +1291,56 @@ internal object SpatialMeshManager {
     }
 
     /**
-     * 构建网格材质。
+     * 构建网格材质 —— **真实感实体材质**。
      *
-     * 为什么用 UnlitMaterial 而不是 PhysicallyBasedMaterial:
-     *   网格是"空间的抽象表示",不该被场景光照影响。
-     *   PBR 会出现"背光面全黑",房间看起来像破了个洞。
-     *   Unlit 保证每个面亮度一致。
+     * ══════════════════════════════════════════════════════════════
+     * 用户需求(2026-12-13):「我要的不是蓝线,而是真实的模型,
+     *                        可以给出更真实的体验」
      *
-     * 另外:官方示例这一步**没有提供法线**,文档 caution 里明确说
-     * "如果用需要光照的材质,必须提供法线,否则光照效果错误"。
-     * 用 Unlit 正好绕开这个问题 —— 这也是选它的第二个原因。
+     * 从 UnlitMaterial(自发光蓝线框)改成 PhysicallyBasedMaterial(受光实体面):
+     *   · Unlit  = 不参与光照,所以只能是"发光的线",像扫描仪
+     *   · PBR    = 真实受光,有明暗过渡、方向感,像"墙和地"
+     *
+     * ⚠️ 官方 caution 明确要求:PBR 材质**必须提供法线**,
+     *    否则光照完全错误(面全黑或全亮)。所以 MeshModel 创建时必须传 normals,
+     *    见 createMeshFromData 里的 computeNormals()。
+     *
+     * 颜色选暖灰白(0.86, 0.84, 0.80):
+     *   · 不用纯白 —— 纯白在明亮环境会过曝,失去立体感
+     *   · 不用深色 —— 会显得房间是黑色的洞
+     *   · 暖灰白最接近"真实的墙/地面",受光后有自然的明暗
+     * ══════════════════════════════════════════════════════════════
      */
-    private fun buildMaterial(): UnlitMaterial {
-        return UnlitMaterial.create().apply {
-            // 冷调青蓝,和「留光」的 LINK START 色系一致
-            setBaseColor(Color4(0.55f, 0.78f, 0.92f, 1f))
-            // ⚠️ 性能取舍(2026-12-13 优化):
-            //   TRANSPARENT + 双面(NONE)是**最贵**的组合:
-            //     透明排序要额外 pass,双面渲染要让每个三角形画两遍。
-            //   40 个网格叠起来就是 80 次三角形批次,在真机上会明显掉帧。
+    private fun buildMaterial(): PhysicallyBasedMaterial {
+        return PhysicallyBasedMaterial.create().apply {
+            // 稍微压暗的暖灰(2026-12-13):原来 0.86 太亮,
+            // 大面积受光后整片发白、没有层次。压到 0.62,
+            // 靠光照拉出明暗过渡,墙和地才有区分。
+            setBaseColor(Color4(0.62f, 0.61f, 0.58f, 1f))
+            // 粗糙度偏高:真实墙面不反光
+            setRoughness(0.92f)
+            setBlendingMode(BlendingMode.OPAQUE)
+            // ══════════════════════════════════════════════════════════
+            // ⚠️ 改回单面 BACK(2026-12-13,用户反馈"像一坨白盒子"):
             //
-            //   但现在**不能**改成不透明或单面:
-            //     · 改不透明 → 房间变成一个实心蓝盒子,完全看不到真实环境
-            //     · 改单面   → 站在房间内部时,朝外的墙面全消失(只剩一半)
+            //   双面(NONE)的问题:房间所有墙的正面+背面都被画出来,
+            //   前后墙的背面和正面在视觉上重叠成一片,
+            //   加上不透明材质,**完全糊成一坨白** —— 分不出哪面是墙。
             //
-            //   所以保持透明+双面,改用"限制数量"来控成本(MAX_RENDERED_MESHES)。
-            //   这是"视觉可用"与"帧率"之间选定的平衡点。
-            setBlendingMode(BlendingMode.TRANSPARENT)
-            setCullingMode(MaterialCullingMode.NONE)
+            //   单面 BACK:只画"朝向观察者的一面"(法线背对相机那面),
+            //   → 这是一个房间模型,从外面看能看到外墙轮廓,
+            //     从里面看能看到内壁 —— 结构清晰。
+            //
+            //   computeNormals 让法线朝外,配合 BACK 剔除,
+            //   等价于"从外部看到房间外壳",这正是"模型"该有的样子。
+            // ══════════════════════════════════════════════════════════
+            setCullingMode(MaterialCullingMode.BACK)
             when (style) {
                 MeshStyle.WIREFRAME -> {
                     setPolygonFillMode(PolygonFillMode.LINE)
-                    setOpacity(0.35f)
                 }
                 MeshStyle.SOLID -> {
-                    setOpacity(0.18f)
+                    // 默认:实心受光面 = 真实模型观感
                 }
             }
         }
