@@ -218,32 +218,47 @@ adb shell am broadcast -a com.liuguang.DEBUG_RAYCAST_CLOSE_BTN   # 关闭按钮�
 
 ### 空间交互
 
-1. **`AttachmentPanel` 里的 Compose 控件收不到空间射线点击** —— 这个坑在本项目中踩了 **7 次以上**。任何需要点击的东西都不能放在贴片里,必须用 3D 几何体 + 隐形碰撞盒。
-2. **`detectSpatialPointerEvent` 需要射线命中实体才回调** —— 空白处射线打空,事件根本不会产生。必须放隐形碰撞平面兜底。
-3. **长按判定要用指针 2D 坐标** —— 用 `position3D` 会因 billboard 旋转导致命中点漂移,把"按住不动"误判为拖动。
-4. **`AttachmentPanel` 不能挂 `CollisionComponent`** —— 挂上后整个面板不再渲染。
-5. **子实体的 `enabled` 是独立的** —— 改父节点不会自动带上子节点。只关根实体会出现"光团没了、名字还飘在空中"。
-6. **`WindowContainer` 的「关闭」和「最小化」是两种行为** —— 关闭会销毁 Compose 组合(走 `onDispose`),最小化只是离场。而且**两个可见性 API(`isOnstage` / `isSighted`)检测不到最小化**。
-7. **`windowConstraints` 的 `minHeight` 不生效** —— 实测画布高度恒为 560dp,改 300/420/520/700 都一样。宽度生效。
+1. 🔴 **`detectSpatial*Gesture` 绝不能用裸 `TargetEntity.any()`** —— 这个坑在本项目踩了 **3 次**(transform gesture 导致长按失效 ×2、drag/scale gesture 导致**点击全失效**)。复合手势在"识别阶段"就会消费事件流,裸 `any()` 等于抢走所有按下事件,`detectSpatialPointerEvent` 收不到完整的 down/up 序列。**必须用 `any { 条件 }` 把作用域收窄到真正需要的实体**:
+   ```kotlin
+   // 对:只有可拖动实体参与识别
+   detectSpatialDragGesture(context, TargetEntity.any { isCluster(it) || isPhotoPanel(it) })
+   // 错:抢走所有点击
+   detectSpatialDragGesture(context, TargetEntity.any())
+   ```
+   只有 `detectSpatialPointerEvent` 本身可以用裸 `any()`(它是基础事件,本来就该收全部)。
+2. **`AttachmentPanel` 里的 Compose 控件收不到空间射线点击** —— 这个坑在本项目中踩了 **7 次以上**。任何需要点击的东西都不能放在贴片里,必须用 3D 几何体 + 隐形碰撞盒。
+3. **`detectSpatialPointerEvent` 需要射线命中实体才回调** —— 空白处射线打空,事件根本不会产生。必须放隐形碰撞平面兜底。
+4. **长按判定要用指针 2D 坐标** —— 用 `position3D` 会因 billboard 旋转导致命中点漂移,把"按住不动"误判为拖动。
+5. **`AttachmentPanel` 不能挂 `CollisionComponent`** —— 挂上后整个面板不再渲染。
+6. **子实体的 `enabled` 是独立的** —— 改父节点不会自动带上子节点。只关根实体会出现"光团没了、名字还飘在空中"。
+7. **`WindowContainer` 的「关闭」和「最小化」是两种行为** —— 关闭会销毁 Compose 组合(走 `onDispose`),最小化只是离场。而且**两个可见性 API(`isOnstage` / `isSighted`)检测不到最小化**。
+8. **`windowConstraints` 的 `minHeight` 不生效** —— 实测画布高度恒为 560dp,改 300/420/520/700 都一样。宽度生效。
+
+### 空间重建(网格)
+
+9. **`MeshTrackingManager.anchorUpdates()` 是增量流,没有全量重发** —— 必须先 `collect` 再 `start()`,最后 `loadAllAnchors()` 补快照。顺序错了会出现"房间只扫出来一半"。
+10. **真实房间会被切成几十到上百个 anchor** —— 每个 mesh 是独立 `ModelEntity` = 独立 draw call。全画会掉帧,必须做渲染上限(本项目取 40);但**数据要全部记录**,否则保存的房间是残缺的。
+11. **网格渲染在非主线程做** —— 解析 JSON、展开顶点、创建 `MeshResource` 都要放 IO 线程,主线程做会 ANR。
+12. **`EulerAngles` 的字段是 `pitch`/`yaw`/`roll`** —— 不是 x/y/z。
 
 ### 资源加载
 
-8. **`TextureResource.load` 会自动加 `asset://` 前缀** —— 不要手动加,否则变成 `asset://asset://...` 报 `NO_ENTRY`。而 `AudioResource.load` 的 URL **需要**手动加。
-9. **视频数据源必须用 `AssetFileDescriptor`** —— `CypressMediaPlayer.setDataSource(String)` 不支持 `asset://`,会返回 `ERROR_IO`。
-10. **视频必须 `prepareAsync()`** —— 同步 `prepare()` 会得到 `state 0 is invalid`。
-11. **`VideoMaterial` 需反射创建** —— 构造器在字节码中 public,但 Kotlin metadata 标记为 internal;且需 `toGlobal()`,否则报 "closed VideoMaterial"。
-12. **大图必须压缩** —— 13.7MB 原图会在主线程解码导致卡死,应压到 ~1024px / ~180KB。
+13. **`TextureResource.load` 会自动加 `asset://` 前缀** —— 不要手动加,否则变成 `asset://asset://...` 报 `NO_ENTRY`。而 `AudioResource.load` 的 URL **需要**手动加。
+14. **视频数据源必须用 `AssetFileDescriptor`** —— `CypressMediaPlayer.setDataSource(String)` 不支持 `asset://`,会返回 `ERROR_IO`。
+15. **视频必须 `prepareAsync()`** —— 同步 `prepare()` 会得到 `state 0 is invalid`。
+16. **`VideoMaterial` 需反射创建** —— 构造器在字节码中 public,但 Kotlin metadata 标记为 internal;且需 `toGlobal()`,否则报 "closed VideoMaterial"。
+17. **大图必须压缩** —— 13.7MB 原图会在主线程解码导致卡死,应压到 ~1024px / ~180KB。
 
 ### Compose
 
-13. 🔴 **`IllegalStateException: Unsupported concurrent change during composition`** —— 本项目为此崩过两次。**在组合期间(尤其 `SpatialView` 的 content/attachments 块里)修改 `mutableStateListOf` 或场景结构,会直接抛异常。** 必须用 `Handler.post` 推迟到组合之外。
-14. **崩溃后所有点击都没反应** —— 进程死掉后看起来完全像"按钮点不动"。排查时**先查 `pidof` 和 `FATAL EXCEPTION`**,不要先看 UI 代码。
+18. 🔴 **`IllegalStateException: Unsupported concurrent change during composition`** —— 本项目为此崩过两次。**在组合期间(尤其 `SpatialView` 的 content/attachments 块里)修改 `mutableStateListOf` 或场景结构,会直接抛异常。** 必须用 `Handler.post` 推迟到组合之外。
+19. **崩溃后所有点击都没反应** —— 进程死掉后看起来完全像"按钮点不动"。排查时**先查 `pidof` 和 `FATAL EXCEPTION`**,不要先看 UI 代码。
 
 ### 其他
 
-15. **浅色磨砂底上的文字必须用深色** —— `backgroundMaterial` 的乳白底(明度 ~92%)上放白字几乎看不见。这个坑在本项目踩了 7 次,统一用 `#1F2A33`。
-16. **`adb install -r` 签名不一致时会失败** —— 但错误信息很像普通警告,容易忽略。换签名后必须**先 uninstall**。
-17. ⚠️ **`pico-cli` 必须 dot-source `pico-env.ps1`** —— 直接用 `npm-global` 里的 shim 会拉到带 Low 完整性标签的 node,子进程写 `%TEMP%` 被拒,模拟器起不来。
+20. **浅色磨砂底上的文字必须用深色** —— `backgroundMaterial` 的乳白底(明度 ~92%)上放白字几乎看不见。这个坑在本项目踩了 7 次,统一用 `#1F2A33`。
+21. **`adb install -r` 签名不一致时会失败** —— 但错误信息很像普通警告,容易忽略。换签名后必须**先 uninstall**。
+22. ⚠️ **`pico-cli` 必须 dot-source `pico-env.ps1`** —— 直接用 `npm-global` 里的 shim 会拉到带 Low 完整性标签的 node,子进程写 `%TEMP%` 被拒,模拟器起不来。
 
 ---
 
