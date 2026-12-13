@@ -5249,10 +5249,25 @@ internal class LightClusterScene {
             //
             //   正确行为:失败时**保留**现有地图光团,只打日志。网络恢复后下次同步会更新。
             if (remote == null) {
+                // ⚠️ 同步失败保旧数据,但**刚删过的必须移除**(2026-12-13 用户实测反馈):
+                //   "cs 删光了但 test 还看见" —— 删除是用户主动操作,
+                //   它的消失必须即时,不能因为网络超时在场景里挂几十秒。
+                //   所以失败分支也要把 recentlyDeletedIds 里的光团从场景移除。
+                val now = System.currentTimeMillis()
+                recentlyDeletedIds.entries.removeAll { now - it.value > 60_000L }
+                var removedNow = 0
+                recentlyDeletedIds.keys.forEach { delId ->
+                    clusters.firstOrNull { it.memory.id == delId }?.let {
+                        removeClusterQuiet(it)
+                        removedNow++
+                    }
+                    MemoryListState.memories.removeAll { it.id == delId }
+                }
                 android.util.Log.w(
                     "liuguang",
-                    "cloud nearby FAILED (timeout/offline) — keep existing map orbs, " +
-                        "count=${MemoryListState.memories.count { it.source == SOURCE_MAP }}",
+                    "cloud nearby FAILED (timeout/offline) — keep existing map orbs " +
+                        "(count=${MemoryListState.memories.count { it.source == SOURCE_MAP }}), " +
+                        "but removed $removedNow recently-deleted orbs from scene",
                 )
                 return@fetchNearby
             }
