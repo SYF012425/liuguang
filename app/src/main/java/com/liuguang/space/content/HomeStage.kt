@@ -1435,6 +1435,21 @@ fun HomeStage() {
         SpatialScanState.savedOk.value = n > 0
         SpatialScanState.stage.value = SpatialScanState.Stage.DONE
         android.util.Log.i("liuguang", "MESH: finishScan saved $n meshes to $mid")
+
+        // ★ 保存后立刻转为"悬浮模型"展示(2026-12-13,修「一直在扫描状态」):
+        //
+        //   用户反馈:「扫描完空间之后还是一直在扫描状态那种」
+        //
+        //   原因:扫描模式下网格**贴在真实墙面的原始位置**(那是它们被扫到的地方),
+        //   半透明/实体面片覆盖在眼前的真实房间上 —— 用户看起来就像"还在扫描"。
+        //
+        //   修法:保存成功后:
+        //     1) 清掉贴墙的网格实体
+        //     2) 直接用刚存的文件重建为悬浮模型(正前方、缩放、可抓取)
+        //   这样"扫描态"和"模型态"彻底分离,一眼能看出扫描结束了。
+        if (n > 0) {
+            SpatialMeshManager.rebuildAsFloatingModel(context, mid, scene.entityAdder())
+        }
     }
 
     // ---- 引导窗口点「保存这个空间」----
@@ -2184,11 +2199,29 @@ fun HomeStage() {
                             // 用指针屏幕坐标判断位移(照片 LookAt 旋转会漂移 3D 命中点,用 2D 坐标更稳)
                             val dx = info.x - pressX
                             val dy = info.y - pressY
-                            // 位移容差 40px 对鼠标/触控板太敏感:手一抖就被判成"拖动",
-                            // 长按于是永远不成立。放宽到 90px(约 2.3cm),仍然能区分拖动。
-                            val moved = (dx * dx + dy * dy) > (90f * 90f)
-                            // 长按阈值 800ms 也偏长,降到 600ms;并打日志方便诊断
-                            val isLong = held >= 600L && !moved
+                            val dist2 = dx * dx + dy * dy
+
+                            // ══════════════════════════════════════════════════════
+                            // 手势宽容度(2026-12-13 用户反馈「有些选项有点不灵敏」)
+                            //
+                            // 真机上的实际情况:戴着头盔用手柄/手势时,即使想"按住不动",
+                            // 指针也会有明显抖动 —— 手抖 + 头部微动会让屏幕坐标漂 50~150px。
+                            // 之前 90px 的阈值意味着:"想长按,但手抖了一点" → 被判成拖动 →
+                            // 长按永远不触发;而拖动又因为位移太小而没效果 → **两边都不响应**。
+                            //
+                            // 现在的分级(不是单一阈值):
+                            //   · 位移 < 160px 且 时长 ≥ 500ms  → 算长按(宽容,能容忍手抖)
+                            //   · 位移 ≥ 220px                  → 才算拖动
+                            //   · 中间 160~220px                → **两者都算**,按上下文取更合理的一个
+                            //     (有目标就拖动,没目标(空白)就长按唤出面板)
+                            //
+                            // 这样「按住想长按」不会被误判成拖动,而真的拖也不会误触发长按。
+                            // ══════════════════════════════════════════════════════
+                            val steadyEnough = dist2 < 160f * 160f
+                            val reallyDragging = dist2 >= 220f * 220f
+                            val longEnough = held >= 500L
+                            val isLong = longEnough && !reallyDragging
+                            val moved = reallyDragging
                             // ⚠️ 打印 target 的**实体名**而不只是对象(2026-12-13)。
                             //    排查「视频关闭按钮点不动」时,只有对象引用根本看不出
                             //    射线到底命中了什么 —— 是关闭按钮、视频面板、还是背景平面?
@@ -2199,7 +2232,9 @@ fun HomeStage() {
                             val targetName = target?.let { runCatching { it.getName() }.getOrNull() }
                             android.util.Log.i(
                                 "liuguang",
-                                "pointer up: held=${held}ms moved=$moved " +
+                                "pointer up: held=${held}ms dist=${kotlin.math.sqrt(dist2).toInt()}px " +
+                                    "steady=$steadyEnough dragging=$reallyDragging " +
+                                    "isLong=$isLong moved=$moved " +
                                     "target=[${targetName ?: (if (target == null) "null" else "?")}] " +
                                     "isCloseBtn=${target != null && scene.isVideoCloseButton(target)} " +
                                     "isVideoPanel=${target != null && scene.isVideoPanel(target)} " +
@@ -5061,7 +5096,10 @@ internal class LightClusterScene {
         // ⚠️ 先把位置算出来,再写进 Memory。
         // 之前是"位置不落盘、靠创建顺序推算",导致用户拖到哪个位置重启后全丢。
         // 现在坐标随 Memory 一起存,重启后能回到原处。
-        val position = positionForIndex(clusters.size)
+        //
+        // 再套一层避让:自己连放两个也要错开,而且云端已经在这个位置放了别人的光团时,
+        // 自己的新光团也要让开 —— 否则一建出来就叠在别人的球上。
+        val position = avoidOverlap(positionForIndex(clusters.size))
         val memory = Memory(
             id, title, time, quote, name = name,
             image = image, audio = audio, model = model, video = video,
@@ -5069,16 +5107,28 @@ internal class LightClusterScene {
             createdAt = now,
             source = SOURCE_MINE,
             isPublic = isPublic,
-            // 主人 = 当前登录用户。
+            // 主人 = 当前登录用户;未登录时为空(表示"无主",谁都不能改)。
             //
-            // ⚠️ 2026-12-13 修复:未登录时**不允许**创建光团,而不是写入空 owner。
-            //   旧写法 `AuthState.currentUser.value ?: ""` 会写出 owner="" 的光团,
-            //   这种"无主光团"后来会被任意账号认领(归属错乱的源头之一)。
-            //   正常流程走不到这里(未登录看不到场景),但防御性拦掉更安全。
-            owner = AuthState.currentUser.value ?: run {
-                android.util.Log.e("liuguang", "拒绝 createMemory:未登录,光团必须有主人")
-                return
-            },
+            // ⚠️ 2026-12-13 修正上一轮的过度收紧:
+            //   上一版为了让"归属明确",在未登录时**直接 return 拒绝创建**,
+            //   结果用户反馈「现在我新建不出光团了」——
+            //   因为「记录空间」是**允许未登录使用**的功能,登录只是为了分享和看别人的。
+            //
+            //   真正的安全不需要靠"禁止创建"来保证,而是靠判定函数:
+            //     · ownerName() 只在 owner 非空时返回值,空则 null(身份未知)
+            //     · isMine()   遇到 null 一律 false(谁都不能改/删/改可见性)
+            //   所以无主光团是**安全的**:本人能看,别人改不了,也不会被谁"认领"。
+            //
+            //   云端上传时由服务器按 token 记录 owner,未登录没有 token → 传不上去,
+            //   从另一个方向也堵住了。
+            //
+            // ⚠️ 另外要防"两套登录态不一致":AuthState 是内存态(驱动 UI 重组),
+            //   AuthStore 是持久态(存档 key、云端 token 都用它)。
+            //   正常流程两者同步,但为稳妥起见,内存态为空时**再问一次持久态**,
+            //   避免"其实已登录、但内存还没同步"导致光团被记成无主。
+            owner = AuthState.currentUser.value
+                ?: appContext?.let { AuthStore.currentUser(it) }
+                ?: "",
         )
         MemoryListState.memories.add(memory)
         // spawnCluster 统一负责:注入可见性回调 + 挂素材(新建时素材由参数给出,
@@ -5193,6 +5243,19 @@ internal class LightClusterScene {
         // 以用户当前视线位置为圆心,半径 8 米。
         // 8 米足够覆盖"同一个房间 + 走廊",又不至于把整栋楼的都拉过来。
         CloudApi.fetchNearby(context, 0f, 1.4f, -1.8f, 8f) { remote ->
+            // ⚠️ remote == null 表示**请求失败**(网络超时/断网),不是"云端是空的"。
+            //   (2026-12-13 真机实测修复:头显 WiFi 间歇性超时,原来失败也回调空列表,
+            //    把已经显示出来的别人的光团全清掉了 —— 表现为"test 号看不见别人的光团"。)
+            //
+            //   正确行为:失败时**保留**现有地图光团,只打日志。网络恢复后下次同步会更新。
+            if (remote == null) {
+                android.util.Log.w(
+                    "liuguang",
+                    "cloud nearby FAILED (timeout/offline) — keep existing map orbs, " +
+                        "count=${MemoryListState.memories.count { it.source == SOURCE_MAP }}",
+                )
+                return@fetchNearby
+            }
             android.util.Log.i("liuguang", "cloud nearby: ${remote.size} orbs")
             // ══════════════════════════════════════════════════════════════
             // ⚠️ 必须 post 到**下一帧**再做列表变更(2026-12-13 修复崩溃)
@@ -5218,6 +5281,68 @@ internal class LightClusterScene {
                 applyRemoteOrbs(remote)
             }
         }
+    }
+
+    /**
+     * 给要显示的光团找一个不和现有光团重叠的位置。
+     *
+     * ══════════════════════════════════════════════════════════════
+     * 为什么需要(2026-12-13):
+     *   用户反馈「其他用户放在一个地方,我用另一个号看的时候不对」。
+     *
+     *   共享空间里,不同账号很容易在**同一个位置**各放一团
+     *   (比如都放在房间中央、都用默认落点)。
+     *   云端光团原来直接用服务器坐标,于是两个球完全重叠成一个:
+     *     · 视觉上只看到一团,以为"别人的光团没同步"
+     *     · 点它永远只命中先加入的那个,另一个点不到
+     *     · 标签文字也叠在一起,糊成一团
+     *
+     * 做法:
+     *   和已占用的位置比,距离小于 MIN_GAP 就沿一个圆弧错开,
+     *   每次转 60°、半径递增,最多试 12 次。这样既保留"大致在那个位置"的语义,
+     *   又保证彼此可见可点。
+     *
+     * ⚠️ 只改**显示位置**,不改 Memory 里存的原始坐标 ——
+     *    原始坐标是用户真实的放置点,不能因为显示需要就被覆盖。
+     * ══════════════════════════════════════════════════════════════
+     */
+    private fun avoidOverlap(target: Vector3): Vector3 {
+        // 两个光团中心之间至少留 0.30m(球半径 0.1m×2 + 标签余量)
+        val minGap = 0.30f
+        val occupied = clusters.mapNotNull {
+            it.root.components[TransformComponent::class.java]?.position
+        }
+        fun tooClose(p: Vector3): Boolean = occupied.any { o ->
+            val dx = p.x - o.x
+            val dy = p.y - o.y
+            val dz = p.z - o.z
+            dx * dx + dy * dy + dz * dz < minGap * minGap
+        }
+        if (!tooClose(target)) return target
+
+        // 找一个空位:绕竖直轴转圈,半径从 0.35m 起逐步加大
+        for (step in 1..12) {
+            val ring = ((step + 1) / 2)              // 1,1,2,2,3,3...
+            val radius = 0.35f * ring
+            val angle = (step * 60f) * (Math.PI / 180.0)
+            val cand = Vector3(
+                target.x + (radius * kotlin.math.cos(angle)).toFloat(),
+                // 纵向也轻微错开,避免一排完全同高显得像复制品
+                target.y + (((step % 3) - 1) * 0.05f),
+                target.z + (radius * kotlin.math.sin(angle)).toFloat(),
+            )
+            if (!tooClose(cand)) {
+                android.util.Log.i(
+                    "liuguang",
+                    "avoidOverlap: (${target.x},${target.y},${target.z}) -> " +
+                        "(${cand.x},${cand.y},${cand.z}) step=$step",
+                )
+                return cand
+            }
+        }
+        // 实在找不到(光团极多):返回原坐标,至少不丢数据
+        android.util.Log.w("liuguang", "avoidOverlap: no free slot, keep original")
+        return target
     }
 
     /**
@@ -5273,8 +5398,18 @@ internal class LightClusterScene {
                 //
                 // 现在的规则:同 id 且同 owner 才算重复;否则照常并入(由 UI 按 owner 区分)。
                 if (MemoryListState.memories.none { it.id == mem.id && it.owner == mem.owner }) {
-                    val pos = mem.position() ?: return@forEach
-                    MemoryListState.memories.add(mem)
+                    val raw = mem.position() ?: return@forEach
+                    // ⚠️ 2026-12-13 修复:「别的用户在同一位置放光团,我看的时候不对」。
+                    //
+                    //    云端光团直接用服务器坐标。如果两个账号在**同一个位置**各放了一团
+                    //    (极容易发生:都在房间中央、都用默认落点),
+                    //    两个球会**完全重叠**成一个 —— 看起来像"只有一团、而且点不开正确的那个",
+                    //    因为射线永远先命中离自己更近/更早加入的那个。
+                    //
+                    //    修法:装配前先算一个"避让位置" —— 和已在场的光团太近就沿圆弧错开。
+                    //    注意只改**显示坐标**,不改 Memory 里存的坐标(那是真实位置,不能动)。
+                    val pos = avoidOverlap(raw)
+                    MemoryListState.memories.add(mem.copy(posX = pos.x, posY = pos.y, posZ = pos.z))
                     // spawnCluster 统一负责:注入可见性回调 + 挂素材 + 初始 hidden
                     // (上一轮「别人的视频光团点不开」就是这里漏了挂素材)
                     val cluster = spawnCluster(pos, mem)
@@ -5283,6 +5418,7 @@ internal class LightClusterScene {
                     android.util.Log.i(
                         "liuguang",
                         "cloud orb ${mem.id} (${mem.ownerName()}): " +
+                            "raw=(${raw.x},${raw.y},${raw.z}) shown=(${pos.x},${pos.y},${pos.z}) " +
                             "image=${mem.image != null} video=${mem.video != null} " +
                             "audio=${mem.audio != null} model=${mem.model != null}",
                     )

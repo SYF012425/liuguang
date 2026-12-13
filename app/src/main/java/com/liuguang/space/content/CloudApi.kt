@@ -294,13 +294,26 @@ internal object CloudApi {
      *
      * @param onResult 回调在主线程执行,拿到的是可以直接塞进 MemoryListState 的 Memory 列表
      */
+    /**
+     * 拉取附近的公开光团。
+     *
+     * @param onResult 回调在主线程执行。
+     *   ⚠️ 语义区分(2026-12-13 真机实测修复):
+     *     · 成功 → onResult(列表,可能为空) — 调用方应**替换**本地地图光团
+     *     · 失败(网络超时/断网) → onResult(**null**) — 调用方应**保留**现有地图光团
+     *
+     *   为什么必须区分:头显 WiFi 到服务器会间歇性超时(实测连续 4 次 5s 超时)。
+     *   原实现失败也回调空列表,applyRemoteOrbs 就把已有的别人的光团全清掉了 ——
+     *   表现为「test 号下看不见别人公开的光团」,其实是同步失败把它们弄没了。
+     *   保留旧数据比显示空场景正确得多:网络恢复后下一次同步会更新。
+     */
     fun fetchNearby(
         context: Context,
         x: Float,
         y: Float,
         z: Float,
         radius: Float,
-        onResult: (List<Memory>) -> Unit,
+        onResult: (List<Memory>?) -> Unit,
     ) {
         val me = AuthStore.currentUser(context) ?: return
         io.execute {
@@ -312,9 +325,10 @@ internal object CloudApi {
                 put("excludeUser", me)
             }
             val res = request("/api/nearby", body)
-            val list = mutableListOf<Memory>()
+            var list: MutableList<Memory>? = null
             if (res != null) {
                 online.value = true
+                list = mutableListOf()
                 val arr: JSONArray = res.optJSONArray("memories") ?: JSONArray()
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
@@ -345,6 +359,8 @@ internal object CloudApi {
                 }
             } else {
                 online.value = false
+                // res == null = 请求失败:list 保持 null,告诉调用方"这次没拉到,
+                // 保留现有数据",而不是"云端真的是空的"。
             }
             android.os.Handler(android.os.Looper.getMainLooper()).post {
                 onResult(list)

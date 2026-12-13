@@ -3,7 +3,9 @@ package com.liuguang.space.content
 import android.content.Context
 import androidx.compose.runtime.mutableStateOf
 import com.pico.spatial.core.ecs.BoundingBox
+import com.pico.spatial.core.ecs.CollisionComponent
 import com.pico.spatial.core.ecs.Entity
+import com.pico.spatial.core.ecs.InteractableComponent
 import com.pico.spatial.core.ecs.ModelComponent
 import com.pico.spatial.core.ecs.TransformComponent
 import com.pico.spatial.core.ecs.resource.BlendingMode
@@ -11,7 +13,9 @@ import com.pico.spatial.core.ecs.resource.MaterialCullingMode
 import com.pico.spatial.core.ecs.resource.MeshModel
 import com.pico.spatial.core.ecs.resource.MeshResource
 import com.pico.spatial.core.ecs.resource.PolygonFillMode
+import com.pico.spatial.core.ecs.resource.PhysicsMaterialResource
 import com.pico.spatial.core.ecs.resource.PhysicallyBasedMaterial
+import com.pico.spatial.core.ecs.resource.ShapeResource
 import com.pico.spatial.core.math.Color4
 import com.pico.spatial.core.math.EulerAngles
 import com.pico.spatial.core.math.Vector3
@@ -311,6 +315,28 @@ internal object SpatialMeshManager {
      * ══════════════════════════════════════════════════════════════
      */
     private const val MAX_RENDERED_MESHES = 40
+
+    /**
+     * 房间半径:只取离记录点这个距离内的网格。
+     *
+     * 4 米足够覆盖一个普通房间(含地面/天花板/四面墙),
+     * 又不会把隔壁房间、走廊拉进来。
+     */
+    private const val ROOM_RADIUS = 4.0f
+
+    /**
+     * 记录/回放时的"用户位置原点"(Stage 坐标)。
+     *
+     * ⚠️ 为什么需要它(2026-12-13):
+     *   系统存储的 anchor 是**全局累积**的 —— 用户走过客厅、卧室、走廊,
+     *   全都在系统数据库里。回放时必须知道"记录那一刻人在哪",
+     *   才能只取周围这个房间的网格。
+     *
+     * 当前用 (0, 1.4, -2) 近似(Stage 原点 + 向前一步)。
+     * 未来应该用 HMD 真实位姿,但 Stage 容器下原点就是用户出发点,
+     * 所以这个近似对"原地记录、原地回放"足够准确。
+     */
+    private var captureOrigin: Vector3 = Vector3(0f, 1.4f, -2f)
 
     private var subscription: Job? = null
     private var scope: CoroutineScope? = null
@@ -687,6 +713,49 @@ internal object SpatialMeshManager {
         loadFromFile(f, add)
     }
 
+    /**
+     * 保存后立刻把场景从"扫描态"切换到"悬浮模型态"。
+     *
+     * ⚠️ 用户反馈(2026-12-13):「扫描完空间之后还是一直在扫描状态那种」
+     *
+     * 扫描时网格贴在真实墙面的原始位置,保存后如果不清掉,
+     * 它们会继续覆盖在眼前的真实房间上 —— 看起来像还在扫描。
+     *
+     * 流程:
+     *   1) 彻底清掉所有贴墙网格实体(stopTrackingKeepEntities 只停了 tracking)
+     *   2) 用刚保存的文件立即重建为悬浮模型(正前方、自适应缩放、可抓取)
+     *
+     * 必须在主线程调用(内部会操作实体树)。
+     */
+    fun rebuildAsFloatingModel(context: Context, memoryId: String, add: ((Entity) -> Unit)?) {
+        val addFn = add
+        if (addFn == null) {
+            android.util.Log.w(TAG, "rebuildAsFloatingModel: add 回调为空,跳过")
+            return
+        }
+        // 1) 彻底清掉扫描态的网格(贴墙的那些)
+        running = false
+        runCatching { subscription?.cancel() }
+        subscription = null
+        runCatching { MeshTrackingManager.stop() }
+        loadJobs.values.forEach { runCatching { it.cancel() } }
+        loadJobs.clear()
+        pendingTransforms.clear()
+        clearEntities()
+
+        // 2) 用刚保存的文件重建悬浮模型
+        val f = fileFor(context, memoryId)
+        if (!f.exists() || f.length() == 0L) {
+            android.util.Log.w(TAG, "rebuildAsFloatingModel: 文件不存在 ${f.name}")
+            return
+        }
+        val count = loadFromFile(f, addFn)
+        android.util.Log.i(
+            TAG,
+            "SpatialMesh: scan -> floating model, rebuilt $count meshes from ${f.name}",
+        )
+    }
+
     /** 从指定文件重建房间(通用实现) */
     private fun loadFromFile(f: File, add: (Entity) -> Unit): Int {
         if (!f.exists() || f.length() == 0L) {
@@ -749,8 +818,38 @@ internal object SpatialMeshManager {
             //   这比"重合成一模一样的环境"更符合产品语义:
             //     记忆不是要覆盖现实,而是要在眼前**重现出来给你看**。
             // ══════════════════════════════════════════════════════════════
-            val rendered = parsed.take(MAX_RENDERED_MESHES)
+            // ══════════════════════════════════════════════════════════════
+            // 🔑 只取"用户当前所在房间"的网格(2026-12-13 真机实测后加)
+            //
+            // ⚠️ 用户反馈:「为啥一打开就是扫描 61 个而且只有 61 个」
+            //
+            //   原因:PICO 系统**一直在后台扫描**,MeshTrackingManager 一启动
+            //   就把系统数据库里**所有已扫描的 anchor** 一次性返回。
+            //   用户站过客厅、卧室、走廊,系统全存着 ——
+            //   所以一打开就是几十个,跨度能到 10×10 米(多个房间)。
+            //
+            //   后果:模型把一大片区域全包进来,看起来"糊成一坨",
+            //   而且不是"我记录的那一刻的那个房间"。
+            //
+            //   修法:按距离过滤 —— 只保留离"记录时用户位置"一定距离内的网格。
+            //   这个距离用 ROOM_RADIUS 控制,4 米够覆盖一个普通房间,
+            //   又不会把隔壁房间也拉进来。
+            // ══════════════════════════════════════════════════════════════
+            val nearUser = parsed.filter { p ->
+                val dx = p.position.x - captureOrigin.x
+                val dz = p.position.z - captureOrigin.z
+                // 水平距离(忽略高度 —— 地面/天花板都算同一房间)
+                dx * dx + dz * dz <= ROOM_RADIUS * ROOM_RADIUS
+            }
+            android.util.Log.i(
+                TAG,
+                "SpatialMesh.load: ${parsed.size} total, ${nearUser.size} within " +
+                    "${ROOM_RADIUS}m of capture origin $captureOrigin",
+            )
+
+            val rendered = nearUser.take(MAX_RENDERED_MESHES)
             if (rendered.isEmpty()) {
+                android.util.Log.w(TAG, "SpatialMesh.load: no mesh near capture origin")
                 meshCount.value = 0
                 return@launch
             }
@@ -811,6 +910,34 @@ internal object SpatialMeshManager {
                 setPosition(targetPos)
             }
             meshRoot?.addChild(container) ?: add(container)
+
+            // ★ 可抓取盒(2026-12-13,修"手势控制不了模型"):
+            //
+            //   房间模型之前只有 ModelComponent(渲染)没有碰撞体,
+            //   手指/射线的命中检测全部穿透模型,打到后面的 background_hitplane ——
+            //   日志里 target 全是 background_hitplane,transform 手势永远不触发。
+            //
+            //   做法加一个**隐形手柄实体**(container 的子节点):
+            //     · 尺寸 = 房间原始跨度(spanX/Y/Z),被 container 的 scale
+            //       自动缩到和可见模型一样大
+            //     · 只有 Interactable + Collision,不渲染
+            //     · isMeshEntity 沿父链找到 container === gestureTarget → 手势生效
+            //
+            //   代价:朝模型方向的射线会被这个盒子截住(不再打到背景平面),
+            //   即"模型占的视野里长按空白无效" —— 这是可接受的取舍。
+            val handle = Entity().apply {
+                setName("room_model_handle")
+                components.set(InteractableComponent())
+                components.set(
+                    CollisionComponent(
+                        collisionShape = listOf(
+                            ShapeResource.createBox(Vector3(spanX, spanY, spanZ)),
+                        ),
+                        physicsMaterial = PhysicsMaterialResource(),
+                    )
+                )
+            }
+            container.addChild(handle)
 
             // ★ 手势操纵目标 = 这个容器(2026-12-13 加「3D 模型可用手势控制」)
             //   记录初始值用于复位
