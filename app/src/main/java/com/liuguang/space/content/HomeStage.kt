@@ -1324,10 +1324,11 @@ fun HomeStage() {
         navigator.openWindowContainer("scan_window")
     }
 
-    // ---- 引导窗口点「保存这个空间」----
-    SpatialMeshControl.finishScan = finishScan@{
-        SpatialScanState.stage.value = SpatialScanState.Stage.SAVING
-
+    // finishScan 的实际逻辑(被下面的 try/catch 包住调用)
+    //
+    // ⚠️ 必须定义在 SpatialMeshControl.finishScan 赋值**之前**:
+    //    Kotlin 局部函数按声明顺序生效,放后面会 Unresolved reference。
+    fun doFinishScan() {
         // ---- 决定目标光团 ----
         // 两种模式:
         //   A) 长按光团 →「记录这个空间」:targetMemoryId 已有值,绑定到它
@@ -1380,6 +1381,28 @@ fun HomeStage() {
         SpatialScanState.savedOk.value = n > 0
         SpatialScanState.stage.value = SpatialScanState.Stage.DONE
         android.util.Log.i("liuguang", "MESH: finishScan saved $n meshes to $mid")
+    }
+
+    // ---- 引导窗口点「保存这个空间」----
+    //
+    // ⚠️ 整体必须包 try/catch(2026-12-13 补):
+    //   保存过程要序列化几万顶点(snapshotJson)、写文件、更新列表。
+    //   其中任何一步抛异常(内存不足 / 顶点数据异常 / 磁盘满),
+    //   stage 就会永远停在 SAVING —— 用户看到"正在保存…"卡在那儿。
+    //   虽然标题栏的 ✕ 仍然可点(能退出),但会让人以为死机。
+    //
+    //   所以这里保证:**无论成功失败,一定走到 DONE**,失败时 savedOk=false。
+    SpatialMeshControl.finishScan = finishScan@{
+        SpatialScanState.stage.value = SpatialScanState.Stage.SAVING
+        try {
+            doFinishScan()
+        } catch (t: Throwable) {
+            android.util.Log.e("liuguang", "MESH: finishScan failed: ${t.message}", t)
+            SpatialScanState.savedOk.value = false
+            SpatialScanState.stage.value = SpatialScanState.Stage.DONE
+            // 保存失败要把 tracking 停掉,否则它会一直在后台跑
+            runCatching { SpatialMeshManager.stopTrackingKeepEntities() }
+        }
     }
 
     // ---- 点光团里的「进入空间」----
