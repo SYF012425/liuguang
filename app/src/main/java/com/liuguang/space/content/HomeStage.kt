@@ -2275,7 +2275,22 @@ fun HomeStage() {
             }
             .pointerInput(Unit) {
                 // 拖动:光团/照片/视频
-                detectSpatialDragGesture(context, targetedToEntity = TargetEntity.any()) { value ->
+                //
+                // ⚠️ 目标必须**限定到可拖动的实体**(2026-12-13 修 手势点击失效):
+                //   原来用 TargetEntity.any(),拖动手势在"识别阶段"就会
+                //   消费掉所有按下事件 —— detectSpatialPointerEvent 收不到
+                //   完整的 down/up 序列,于是**手指点击全都失效**
+                //   (和之前 transform gesture 完全同一个坑)。
+                //
+                //   现在只对这三类实体参与识别:
+                //     光团 / 照片面板 / 视频面板
+                //   点空白、点工具球、点窗口都不再被拖动手势拦截。
+                detectSpatialDragGesture(
+                    context,
+                    targetedToEntity = TargetEntity.any { e ->
+                        scene.isCluster(e) || scene.isPhotoPanel(e) || scene.isVideoPanel(e)
+                    },
+                ) { value ->
                     if (IntroState.active.value) return@detectSpatialDragGesture
                     val target = value.targetEntity ?: return@detectSpatialDragGesture
                     when {
@@ -2284,9 +2299,6 @@ fun HomeStage() {
                         scene.isCluster(target) -> {
                             scene.moveCluster(target, value.dragAmount.x, value.dragAmount.y, value.dragAmount.z)
                             // ★ 拖动光团后把新坐标记下来(否则重启后回到原处)。
-                            //   拖动是高频事件,不能每帧都写 SharedPreferences,
-                            //   所以用"标记脏 + 松开时统一落盘"的方式:
-                            //   这里只标记,真正的落盘在拖动手势结束时做。
                             scene.markClusterMoved(target)
                         }
                     }
@@ -2301,7 +2313,15 @@ fun HomeStage() {
             }
             .pointerInput(Unit) {
                 // 捏合缩放照片/视频
-                detectSpatialScaleGesture(context, targetedToEntity = TargetEntity.any()) { value ->
+                //
+                // ⚠️ 同样限定目标(2026-12-13):只用 any() 会抢走点击事件。
+                //    只有照片/视频面板参与缩放手势识别。
+                detectSpatialScaleGesture(
+                    context,
+                    targetedToEntity = TargetEntity.any { e ->
+                        scene.isPhotoPanel(e) || scene.isVideoPanel(e)
+                    },
+                ) { value ->
                     if (IntroState.active.value) return@detectSpatialScaleGesture
                     val target = value.targetEntity
                     if (target != null) {
