@@ -426,20 +426,48 @@ def handle_nearby(body):
 
     r2 = radius * radius
     with db_connect() as conn:
-        rows = conn.execute(
-            """
-            SELECT user,id,title,quote,name,image,audio,model,video,
-                   x,y,z,created_at,shared_at,
-                   ((x-?)*(x-?)) + ((y-?)*(y-?)) + ((z-?)*(z-?)) AS d2
-            FROM memories
-            WHERE deleted=0 AND user != ?
-            ORDER BY d2 ASC
-            LIMIT 500
-            """,
-            (x, x, y, y, z, z, exclude_user),
-        ).fetchall()
+        # ⚠️ excludeUser 语义修正(2026-12-13 真机实测):
+        #   传了用户名 → 排除该用户(旧语义:只看别人的)
+        #   传空字符串 → **不排除任何人**,包括自己的公开光团也返回。
+        #
+        #   为什么改:真机实测发现「自己上传的公开光团,自己看不见」——
+        #   换设备/重装后本地存档没了,而 nearby 又排除自己,
+        #   这颗光团就两处都不存在,彻底"丢失"。
+        #   客户端现在用 owner 字段自己区分"我的/别人的",
+        #   服务器只负责把公开数据都给出去。
+        if exclude_user:
+            rows = conn.execute(
+                """
+                SELECT user,id,title,quote,name,image,audio,model,video,
+                       x,y,z,created_at,shared_at,
+                       ((x-?)*(x-?)) + ((y-?)*(y-?)) + ((z-?)*(z-?)) AS d2
+                FROM memories
+                WHERE deleted=0 AND user != ?
+                ORDER BY d2 ASC
+                LIMIT 500
+                """,
+                (x, x, y, y, z, z, exclude_user),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT user,id,title,quote,name,image,audio,model,video,
+                       x,y,z,created_at,shared_at,
+                       ((x-?)*(x-?)) + ((y-?)*(y-?)) + ((z-?)*(z-?)) AS d2
+                FROM memories
+                WHERE deleted=0
+                ORDER BY d2 ASC
+                LIMIT 500
+                """,
+                (x, x, y, y, z, z),
+            ).fetchall()
 
     result = []
+    # 一次性查出哪些光团绑定了房间网格,避免循环里查库
+    room_ids = set()
+    with db_connect() as conn:
+        for row in conn.execute("SELECT DISTINCT id FROM roommesh").fetchall():
+            room_ids.add(row["id"])
     for r in rows:
         if r["d2"] > r2:
             continue
@@ -460,6 +488,11 @@ def handle_nearby(body):
                 "createdAt": r["created_at"],
                 "sharedAt": r["shared_at"],
                 "source": "map",
+                # 是否属于请求者本人(客户端用它把"找回的自己的光团"
+                # 归入"我的",而不是"地图光团")
+                "mine": bool(exclude_user) and r["user"] == exclude_user,
+                # 这个光团是否绑定了房间网格(客户端据此显示「进入空间」)
+                "hasRoom": r["id"] in room_ids,
             }
         )
         if len(result) >= 100:
@@ -542,6 +575,45 @@ ROUTES = {
 }
 
 
+# 下载页与安装包所在的静态目录(与服务器脚本同级)。
+STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+
+# 静态文件扩展名 -> Content-Type。只允许这些类型,避免意外暴露其它文件。
+STATIC_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".apk": "application/vnd.android.package-archive",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".txt": "text/plain; charset=utf-8",
+}
+
+
+def resolve_static(path):
+    """把 URL 映射为 STATIC_DIR 下的安全文件路径;非法或不存在返回 None。
+
+    支持:
+      GET /                            -> static/index.html
+      GET /index.html                  -> static/index.html
+      GET /download/<文件名>            -> static/<文件名>
+    文件名不允许带目录或 ..,防止目录穿越。
+    """
+    if path in ("/", "/index.html"):
+        rel = "index.html"
+    elif path.startswith("/download/"):
+        rel = path[len("/download/"):]
+    else:
+        return None
+    rel = rel.replace("\\", "/")
+    if not rel or "/" in rel or rel in (".", "..") or ".." in rel:
+        return None
+    root = os.path.normpath(STATIC_DIR)
+    full = os.path.normpath(os.path.join(root, rel))
+    if not full.startswith(root + os.sep) or not os.path.isfile(full):
+        return None
+    return full
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "LiuguangSync/1.0"
 
@@ -587,6 +659,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.split("?")[0].rstrip("/") or "/"
+        if path in ("/", "/index.html") or path.startswith("/download/"):
+            self._serve_static(path)
+            return
         fn = ROUTES.get(path)
         if fn is None:
             self._send(404, {"ok": False, "error": "not found"})
@@ -598,6 +673,55 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             traceback.print_exc()
             self._send(500, {"ok": False, "error": "internal error"})
+
+    def do_HEAD(self):
+        path = self.path.split("?")[0].rstrip("/") or "/"
+        if path in ("/", "/index.html") or path.startswith("/download/"):
+            self._serve_static(path, head_only=True)
+            return
+        self.send_error(404)
+
+    def _serve_static(self, path, head_only=False):
+        """流式返回静态文件(下载页 / APK),不把整个文件读进内存。"""
+        full = resolve_static(path)
+        if full is None:
+            self._send(404, {"ok": False, "error": "not found"})
+            return
+        ext = os.path.splitext(full)[1].lower()
+        ctype = STATIC_TYPES.get(ext)
+        if ctype is None:
+            self._send(404, {"ok": False, "error": "not found"})
+            return
+        try:
+            size = os.path.getsize(full)
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(size))
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Cache-Control", "no-store")
+            if ext == ".apk":
+                self.send_header(
+                    "Content-Disposition",
+                    'attachment; filename="%s"' % os.path.basename(full),
+                )
+            self.end_headers()
+            if head_only:
+                return
+            with open(full, "rb") as f:
+                while True:
+                    chunk = f.read(64 * 1024)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            # 浏览器/下载器中途断开,属正常情况,丢弃即可。
+            pass
+        except Exception:
+            traceback.print_exc()
+            try:
+                self._send(500, {"ok": False, "error": "internal error"})
+            except Exception:
+                pass
 
     def do_POST(self):
         path = self.path.split("?")[0].rstrip("/") or "/"

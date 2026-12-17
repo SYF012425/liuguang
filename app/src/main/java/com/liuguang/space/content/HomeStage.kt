@@ -1766,26 +1766,45 @@ fun HomeStage() {
         // 实测:PxrMetric 显示 CPU 只有 3.0ms、GPU 1.9ms,
         // 远低于 16.6ms 的帧预算 —— 性能完全够,之前的降频纯属自伤。
         while (true) {
-            scene.animate()
-            // 视频控制条是独立实体(不能 addChild 到视频面板下,否则不渲染),
-            // 每帧把它的世界坐标贴到视频下方,视频跟着观察者转动时它也跟着走。
-            scene.syncVideoControlPosition()
-            // 控制条的**点击接收器**:贴片里的 Compose 按钮收不到空间射线点击,
-            // 所以每个视频各配一个隐形碰撞盒。它是独立实体,必须每帧同步位置,
-            // 否则"看到的按钮位置"和"能点到的位置"会错开。
-            // 这个调用是幂等的:只为还没有盒子的视频补建,已有的不动。
-            scene.ensureVideoControlHitBoxes()
-            scene.syncVideoControlHitBox()
-            intro.tick()
+            // ⚠️ 2026-12-17 修「主循环无异常保护」缺陷:
+            //   之前任一 ECS 调用抛异常,整个协程终止 —— 呼吸动画、视频控制条
+            //   同步、开场 tick 全部永久停止,而且没有任何日志。
+            //   现在单帧异常只记日志,下一帧继续跑。
+            try {
+                scene.animate()
+                // 视频控制条是独立实体(不能 addChild 到视频面板下,否则不渲染),
+                // 每帧把它的世界坐标贴到视频下方,视频跟着观察者转动时它也跟着走。
+                scene.syncVideoControlPosition()
+                // 控制条的**点击接收器**:贴片里的 Compose 按钮收不到空间射线点击,
+                // 所以每个视频各配一个隐形碰撞盒。它是独立实体,必须每帧同步位置,
+                // 否则"看到的按钮位置"和"能点到的位置"会错开。
+                // 这个调用是幂等的:只为还没有盒子的视频补建,已有的不动。
+                scene.ensureVideoControlHitBoxes()
+                scene.syncVideoControlHitBox()
+                intro.tick()
+            } catch (t: Throwable) {
+                if (t !is kotlinx.coroutines.CancellationException) {
+                    android.util.Log.e("liuguang", "main loop frame failed: ${t.message}", t)
+                }
+            }
             delay(16L)
         }
     }
 
     // 异步加载"天台夕阳"光团的 3D 场景模型(大 glb 不能阻塞主线程)
     LaunchedEffect(Unit) {
-        val root = Entity.loadSuspend("asset://2026_12_6.glb")
-        scene.attachSceneModel(root)
-        modelEntity = root
+        // ⚠️ 2026-12-17 修「GLB 加载无失败处理」缺陷:
+        //   glb 损坏 / 内存不足时之前会抛异常静默终止协程。
+        //   现在失败只记日志,场景其余部分照常工作(光团仍显示,只是没有 3D 模型)。
+        try {
+            val root = Entity.loadSuspend("asset://2026_12_6.glb")
+            scene.attachSceneModel(root)
+            modelEntity = root
+        } catch (t: Throwable) {
+            if (t !is kotlinx.coroutines.CancellationException) {
+                android.util.Log.e("liuguang", "load 3D model failed: ${t.message}", t)
+            }
+        }
     }
 
     // 监听"确认":新建光团 / 修改已有光团 / 重命名已有光团
@@ -3806,14 +3825,43 @@ private fun resolveContentUri(context: android.content.Context, uri: android.net
     // 如果已经是 file:// 或绝对路径,直接返回
     if (uri.scheme == "file") return uri.path
     if (uri.scheme == null && uri.toString().startsWith("/")) return uri.toString()
-    // content:// 通过 ContentResolver 查 _data
-    return try {
-        context.contentResolver.query(uri, arrayOf(android.provider.MediaStore.Images.Media.DATA), null, null, null)?.use { c ->
-            if (c.moveToFirst()) c.getString(0) else null
+    // ⚠️ 2026-12-17 修 scoped storage 缺陷(P1):
+    //   旧实现在 Android 10+ 用 MediaStore.DATA 查绝对路径 —— 对非本应用的
+    //   图片 Uri 返回 null,用户选完照片后静默丢失(不显示、无提示)。
+    //   现在改为用 ContentResolver.openInputStream() 把字节拷进应用私有缓存,
+    //   返回缓存文件绝对路径(TextureResource.load 走 FROM_STORAGE 可直接读)。
+    if (uri.scheme == "content") {
+        return try {
+            val dir = java.io.File(context.cacheDir, "picked_photos").apply { mkdirs() }
+            val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+            val ext = when {
+                mime == null -> "jpg"
+                mime.endsWith("png") -> "png"
+                mime.endsWith("webp") -> "webp"
+                mime.endsWith("gif") -> "gif"
+                else -> "jpg"
+            }
+            val out = java.io.File(dir, "picked_${System.currentTimeMillis()}.$ext")
+            val input = context.contentResolver.openInputStream(uri)
+            if (input == null) {
+                android.util.Log.w("liuguang", "resolveContentUri: openInputStream null for $uri")
+                return null
+            }
+            input.use { ins ->
+                out.outputStream().use { os -> ins.copyTo(os) }
+            }
+            if (!out.exists() || out.length() == 0L) {
+                android.util.Log.w("liuguang", "resolveContentUri: copied file empty")
+                return null
+            }
+            android.util.Log.i("liuguang", "resolveContentUri: copied ${out.length()}B -> ${out.name}")
+            out.absolutePath
+        } catch (e: Exception) {
+            android.util.Log.w("liuguang", "resolveContentUri failed: ${e.javaClass.simpleName}: ${e.message}")
+            null
         }
-    } catch (e: Exception) {
-        null
     }
+    return null
 }
 
 private fun photoLabel(): String {
