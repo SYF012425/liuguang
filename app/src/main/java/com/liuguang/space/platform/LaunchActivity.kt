@@ -685,6 +685,13 @@ class LaunchActivity : SpatialLaunchActivity() {
 
     override fun onDestroy() {
         runCatching { unregisterReceiver(debugReceiver) }
+        // 2026-12-17 修 P3:清掉静态注入的回调,避免单例持有已销毁的 Activity。
+        runCatching { PhotoPickerLauncher.launch = null }
+        runCatching {
+            SpatialPermissionHelper.hasPermission = null
+            SpatialPermissionHelper.request = null
+        }
+        pendingPermissionCallback = null
         super.onDestroy()
     }
 }

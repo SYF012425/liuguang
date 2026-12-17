@@ -297,7 +297,9 @@ internal fun OwnerAvatar(name: String, size: Int) {
         Color(0xFF6E9A8A), // 松绿(低饱和,不是荧光绿)
         Color(0xFFA08278), // 陶土
     )
-    val idx = if (name.isEmpty()) 0 else (name.hashCode().let { if (it < 0) -it else it }) % palette.size
+    // ⚠️ 2026-12-17 修 P3:Int.MIN_VALUE 取负仍是负数,曾可能数组越界;
+    //   改用 Math.floorMod,对任意 hashCode(含 MIN_VALUE)都返回 [0, palette.size)。
+    val idx = if (name.isEmpty()) 0 else Math.floorMod(name.hashCode(), palette.size)
     val face = palette[idx]
     Box(
         modifier = Modifier
