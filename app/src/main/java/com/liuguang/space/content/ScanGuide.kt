@@ -49,6 +49,71 @@ private val scanInkDim = Color(0x991F2A33)
 
 @Composable
 fun ScanGuideWindowContent() {
+    // ⚠️ 2026-12-17:空间记录功能已关闭(见 SpatialRecordPolicy)。
+    //   窗口保留,但只显示占位说明:不再展示扫描引导、网格计数与保存按钮。
+    if (!SpatialRecordPolicy.ENABLED) {
+        SpatialRecordNoticeContent()
+    } else {
+        ScanGuideContent()
+    }
+}
+
+/** 空间记录已关闭时的占位说明 —— 不启动扫描、不申请权限 */
+@Composable
+private fun SpatialRecordNoticeContent() {
+    val nav = LocalSpatialNavigator.current
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 32.dp, vertical = 26.dp),
+        verticalArrangement = Arrangement.Top,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(text = "记录空间", fontSize = 30.sp, color = scanInk)
+            Button(onClick = { nav.closeWindowContainer() }) {
+                Text(text = "✕", fontSize = 24.sp, color = Color.White)
+            }
+        }
+
+        Spacer(modifier = Modifier.height(28.dp))
+
+        Text(
+            text = SpatialRecordPolicy.COMING_SOON,
+            fontSize = 36.sp,
+            color = scanInk,
+        )
+        Spacer(modifier = Modifier.height(14.dp))
+        Text(
+            text = SpatialRecordPolicy.REASON,
+            fontSize = 20.sp,
+            color = scanInk,
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        Text(
+            text = SpatialRecordPolicy.NOTE,
+            fontSize = 15.sp,
+            color = scanInkDim,
+        )
+
+        Spacer(modifier = Modifier.height(30.dp))
+
+        Button(
+            onClick = { nav.closeWindowContainer() },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(text = "知道了", fontSize = 20.sp, color = Color.White)
+        }
+    }
+}
+
+/** 正常扫描引导内容(仅在 SpatialRecordPolicy.ENABLED = true 时使用) */
+@Composable
+private fun ScanGuideContent() {
     val nav = LocalSpatialNavigator.current
     val stage = SpatialScanState.stage.value
     val meshCount = SpatialScanState.meshCount.value

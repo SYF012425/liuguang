@@ -364,6 +364,10 @@ internal object SpatialMeshManager {
      * @param add 往场景里加实体的回调(HomeStage 的 content.addEntity)
      */
     fun start(add: (Entity) -> Unit) {
+        if (!SpatialRecordPolicy.ENABLED) {
+            android.util.Log.i(TAG, "SpatialMesh: recording disabled (SpatialRecordPolicy.ENABLED=false)")
+            return
+        }
         if (running) {
             android.util.Log.i(TAG, "SpatialMesh: already running")
             return
@@ -490,6 +494,10 @@ internal object SpatialMeshManager {
      * @return 保存了多少个网格
      */
     fun saveToDisk(context: Context): Int {
+        if (!SpatialRecordPolicy.ENABLED) {
+            android.util.Log.i(TAG, "SpatialMesh: saveToDisk blocked (recording disabled)")
+            return 0
+        }
         if (scannedMeshes.isEmpty()) {
             android.util.Log.w(TAG, "SpatialMesh.save: nothing scanned yet")
             return 0
@@ -512,6 +520,10 @@ internal object SpatialMeshManager {
      * @return 保存的网格数;0 表示还没扫到东西
      */
     fun saveToMemory(context: Context, memoryId: String): Int {
+        if (!SpatialRecordPolicy.ENABLED) {
+            android.util.Log.i(TAG, "SpatialMesh: saveToMemory blocked (recording disabled)")
+            return 0
+        }
         if (scannedMeshes.isEmpty()) {
             android.util.Log.w(TAG, "SpatialMesh.saveToMemory: nothing scanned yet")
             return 0
@@ -630,6 +642,10 @@ internal object SpatialMeshManager {
      * @return 注入的网格数(1 —— 整间房作为一个网格)
      */
     fun injectFakeRoomForTest(add: (Entity) -> Unit): Int {
+        if (!SpatialRecordPolicy.ENABLED) {
+            android.util.Log.i(TAG, "SpatialMesh: injectFakeRoomForTest blocked (recording disabled)")
+            return 0
+        }
         val side = 2.0f          // 2m 见方
         val h = 2.0f             // 2m 高
         val y = 1.4f             // 地面上方 1.4m(视线高度附近)
@@ -683,6 +699,10 @@ internal object SpatialMeshManager {
      * 不启动 MeshTrackingManager,直接读文件 → MeshModel → MeshResource。
      */
     fun loadFromDisk(context: Context, add: (Entity) -> Unit): Int {
+        if (!SpatialRecordPolicy.ENABLED) {
+            android.util.Log.i(TAG, "SpatialMesh: loadFromDisk blocked (recording disabled)")
+            return 0
+        }
         return loadFromFile(File(context.filesDir, FILE_NAME), add)
     }
 
@@ -695,6 +715,10 @@ internal object SpatialMeshManager {
      * @return 加载的网格数;0 表示该光团没有绑定空间(或文件缺失)
      */
     fun loadMemoryRoom(context: Context, memoryId: String, add: (Entity) -> Unit): Int {
+        if (!SpatialRecordPolicy.ENABLED) {
+            android.util.Log.i(TAG, "SpatialMesh: loadMemoryRoom blocked (recording disabled)")
+            return 0
+        }
         val f = fileFor(context, memoryId)
         if (!f.exists() || f.length() == 0L) {
             android.util.Log.i(TAG, "SpatialMesh.loadMemoryRoom: no room for $memoryId")
@@ -710,6 +734,10 @@ internal object SpatialMeshManager {
      * 但 files/roommesh 下的真实扫描文件还在。
      */
     fun loadRoomFileForTest(f: File, add: (Entity) -> Unit) {
+        if (!SpatialRecordPolicy.ENABLED) {
+            android.util.Log.i(TAG, "SpatialMesh: loadRoomFileForTest blocked (recording disabled)")
+            return
+        }
         loadFromFile(f, add)
     }
 
@@ -728,6 +756,10 @@ internal object SpatialMeshManager {
      * 必须在主线程调用(内部会操作实体树)。
      */
     fun rebuildAsFloatingModel(context: Context, memoryId: String, add: ((Entity) -> Unit)?) {
+        if (!SpatialRecordPolicy.ENABLED) {
+            android.util.Log.i(TAG, "SpatialMesh: rebuildAsFloatingModel blocked (recording disabled)")
+            return
+        }
         val addFn = add
         if (addFn == null) {
             android.util.Log.w(TAG, "rebuildAsFloatingModel: add 回调为空,跳过")

@@ -16,8 +16,8 @@
 - **自由布置** —— 光团、照片、视频都可拖动;照片与视频始终正面朝你;双指可缩放;3D 模型可拖动缩放、点一下关闭。
 - **多窗口共存** —— 每个光团独立文字窗口 + 独立音频窗口,可同时打开多个互不干扰。
 - **后台声音** —— 音频独立于窗口播放,像"放着歌去看别的光团"。
-- **管理光团** —— 长按弹出菜单,可**重命名 / 修改 / 记录空间 / 删除**;「我的」页里可直接管理全部。
-- **空间重建** —— 扫描房间(首次会申请 `SPATIAL_DATA` 权限),把真实环境变成**悬浮在眼前、真实感 PBR 材质的房间模型**,可抓取/平移/旋转/缩放;保存成文件绑定到光团,以后点开这个光团,就能"走进"当初记录的那个空间。
+- **管理光团** —— 长按弹出菜单,可**重命名 / 修改 / 删除**;「我的」页里可直接管理全部。(「记录空间」入口已暂停,只保留占位说明)
+- **空间记录(暂停开放)** —— 房间扫描与空间重建需要**原始传感器流或官方重建服务**,当前版本已关闭该功能:各入口保留并显示「需要原始传感器流或官方重建服务 · 敬请期待」,不申请权限、不启动扫描,相关接口已短路;已有本地房间存档不删除,代码保留待后续接入后重新开放。
 - **隐私优先** —— 账号登录后才能进入空间;私密光团**永不上传**。
 
 ---
@@ -84,8 +84,7 @@
 | **点视频面板** | 播放 / 暂停;面板下方进度条与音量条 |
 | **拖动照片 / 视频 / 光团 / 3D 模型** | 自由改变位置 |
 | **双指捏合** | 缩放照片 / 视频 / 3D 模型 |
-| **抓取房间模型** | 平移 + 旋转 + 缩放(手势变换,见「空间重建」) |
-| **点房间模型抓取区** | 选中/操作房间模型;点光团里的「进入空间」可再次打开 |
+| 抓取房间模型(暂停开放) | 空间记录关闭后不再加载房间模型;手势代码保留 |
 
 ---
 
@@ -97,8 +96,8 @@
 | 语言 | Kotlin + Jetpack Compose |
 | SDK | PICO Spatial SDK **6.3.4** |
 | 构建 | AGP 8.13 / Gradle 8.13 / JDK 21 |
-| 空间交互 | `detectSpatialPointerEvent` / `detectSpatialDragGesture` / `detectSpatialScaleGesture` / `detectSpatialTransformGesture`(仅房间模型) |
-| 空间重建 | `MeshTrackingManager` + `MeshResource.createWithMeshModel`(扫描房间 → 保存 → 回放);`PhysicallyBasedMaterial` + `computeNormals()` 真实感材质;悬浮房间模型自适应缩放 2.6m |
+| 空间交互 | `detectSpatialPointerEvent` / `detectSpatialDragGesture` / `detectSpatialScaleGesture` / `detectSpatialTransformGesture`(仅房间模型;空间记录暂停期间不生效) |
+| 空间重建(暂停开放) | 代码保留:`MeshTrackingManager` + `MeshResource.createWithMeshModel`(扫描房间 → 保存 → 回放);`PhysicallyBasedMaterial` + `computeNormals()` 真实感材质;悬浮房间模型自适应缩放 2.6m。当前由 `SpatialRecordPolicy.ENABLED=false` 关闭全部入口与接口 |
 | 多窗口 | `WindowContainer` —— 每个光团独立文字窗口 + 独立音频窗口 |
 | 本地存储 | `SharedPreferences` + JSON(**按用户名隔离存档**) |
 | 云端 | 自建 Python + SQLite 服务(`server/`),含 APK 下载页与 `/api/*` 接口 |
@@ -109,7 +108,7 @@
 - **光团可见性的唯一出口** —— `setClustersVisible()`,必须同时满足「已登录 && 已确认进入场景」。任何一个条件不满足就隐藏,调用方传 `true` 也绕不过去。
 - **光团创建的唯一入口** —— `spawnCluster(pos, mem)`,统一负责注入可见性回调 + 初始隐藏 + 挂载素材。四个调用点都只做 `add` + 入列。
 - **账号隔离** —— 存档按 `memories_json_<SHA256(用户名)>` 分 key,换账号读的是另一份,不会串号(哈希而非有损替换,避免两个用户名碰撞到同一 key)。
-- **空间重建** —— 扫描时把 `MeshAnchor` 的顶点/索引/位姿序列化成 `filesDir/roommesh/<id>.json`,一个光团一个文件;回放时不重新扫描,直接 `MeshModel` → `MeshResource` 重建,即使换了环境也能"回到"记录时的房间。**渲染为悬浮全息模型**:取包围盒中心,放到用户正前方 `(0, 1.55, -1.6)`,自适应缩放到约 2.6m 跨度,用 PBR 暖灰材质 + 平滑法线 + 单面渲染;网格数量按距扫描原点 4m 过滤、最多渲染 40 个。保存后立即从"贴墙扫描态"切换为悬浮模型态。
+- **空间记录(暂停开放)** —— 因缺少原始传感器流或官方重建服务,2026-12-17 起关闭:新增 `SpatialRecordPolicy`(总开关 `ENABLED=false`、占位文案),工具球「记录空间」、长按菜单「记录这个空间」、设置「空间记录」、内容窗口「空间记录」均改为只展示「需要原始传感器流或官方重建服务 · 敬请期待」;`SpatialMeshManager` 的扫描/保存/回放接口全部短路,`SPATIAL_DATA` 权限不再申请。代码与已有存档保留(原实现:扫描时把 `MeshAnchor` 的顶点/索引/位姿序列化成 `filesDir/roommesh/<id>.json`;回放时 `MeshModel` → `MeshResource` 重建;PBR 暖灰 + 平滑法线 + 单面渲染;悬浮模型自适应缩放到 2.6m;距扫描原点 4m 过滤、最多渲染 40 个)。
 - **公开光团云端为准** —— `applyRemoteOrbs` 每次同步清空全部云端来源光团并按云端列表全量重建(坐标原样使用);`recentlyDeletedIds` 在 60 秒内跳过刚删除的 id,防止云端同步把已删光团"复活";`/api/nearby` 在 `excludeUser` 为空时返回全部公开光团(含自己的,`mine` 字段标识),自己的公开光团拖动后通过 `/api/share` 把新位置推回云端;同步失败回调 `null` 时保留现有地图光团。
 - **删除一致性** —— 删除光团三层修复:无 token 时明确提示"登录会话已失效";`unshareMemory` 失败 1.5 秒后重试一次;删除立即从本地列表与场景移除,同步竞态用 `recentlyDeletedIds` 兜底;同步失败分支也立即移除已删光团。
 - **健壮性(2026-12-17 补)** —— 主循环与开场 `tick` 包 try/catch(单帧异常不终止动画);GLB 加载失败只记日志不崩场景;相册选图改为 `openInputStream` 拷贝到应用缓存(修 scoped storage 下 `MediaStore.DATA` 返回 null 导致照片静默丢失);调试广播仅在 `BuildConfig.DEBUG` 构建注册。
@@ -259,6 +258,8 @@ adb shell am broadcast -a com.liuguang.DEBUG_RAYCAST_CLOSE_BTN   # 关闭按钮�
 
 ### 空间重建进阶 / 权限 / 云端同步(12/13 下午 – 12/17)
 
+> ⚠️ 2026-12-17:空间记录功能已关闭(见 `SpatialRecordPolicy`),以下 13–16 条为**保留记录**,供重新开放时参考。
+
 13. 🔴 **扫描前必须运行时申请 `SPATIAL_DATA`** —— 只在 Manifest 声明不够,用户点「记录空间」时才弹窗申请;拒绝则扫描静默失败(0 网格)。真机实测拿到 `state=RUNNING`,一轮扫到 61 个 anchor。
 14. **扫描态与模型态要分开** —— 贴墙网格会与真实墙面重合,用户看起来像"还在扫描";保存后立即 `stopTrackingKeepEntities()` + `rebuildAsFloatingModel()` 清掉贴墙网格,重建为悬浮模型。同时**必须真正调 `MeshTrackingManager.stop()`**,否则保存后 tracking 仍在后台跑。
 15. **PBR 材质参数** —— `PhysicallyBasedMaterial` + `computeNormals()` 平滑法线 + 单面渲染 `BACK` + baseColor 暖灰 `0.62` + 缩放到 2.6m;之前 1.6m 会糊成白盒子。悬浮模型按距扫描原点 4m 过滤、上限 40 个网格。
@@ -314,5 +315,5 @@ adb shell am broadcast -a com.liuguang.DEBUG_RAYCAST_CLOSE_BTN   # 关闭按钮�
 | 云端走明文 HTTP | 境内服务器 + 域名无法及时 ICP 备案(赛期取舍,见上) |
 | 窗口高度固定 560dp | SDK 6.3.4 的 `WindowContainer` 行为(已实测确认) |
 | 素材选择器只切换预置素材 | 系统文件选择器已接入照片,音频/视频/3D 仍在预置素材间切换 |
-| 空间重建需要 SPATIAL_DATA 权限 | 首次"记录空间"会弹系统授权框,拒绝则扫描静默失败(正常预期) |
-| 房间模型手势操纵(12/13 下午新增) | 已启用 `detectSpatialTransformGesture`(目标收窄到房间模型碰撞盒),支持平移/旋转/缩放;真机尚未复测,模拟器可验证逻辑 |
+| 空间记录功能暂停开放(2026-12-17) | 房间扫描/重建需要原始传感器流或官方重建服务;入口显示「敬请期待」,不申请 `SPATIAL_DATA`,扫描/保存/回放接口短路 | 接入官方重建服务或传感器流后把 `SpatialRecordPolicy.ENABLED` 改回 `true` 重新开放 |
+| 房间模型手势操纵(已随功能暂停) | 代码保留 `detectSpatialTransformGesture`(目标收窄到房间模型碰撞盒),支持平移/旋转/缩放;12/13 下午新增后未经真机复测 | 重新开放后真机复测并按手感调灵敏度 |

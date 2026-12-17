@@ -1104,6 +1104,13 @@ fun HomeStage() {
     //
     //   申请是异步的(系统弹框),所以回调 true 只表示"已启动"。
     fun startMeshScanWithPermission(onStarted: (Boolean) -> Unit) {
+        // ⚠️ 2026-12-17:空间记录功能已关闭(见 SpatialRecordPolicy)。
+        //   在权限门之前短路:不申请 SPATIAL_DATA,也不启动扫描。
+        if (!SpatialRecordPolicy.ENABLED) {
+            android.util.Log.i("liuguang", "MESH: recording disabled -> scan not started")
+            onStarted(false)
+            return
+        }
         val has = SpatialPermissionHelper.hasPermission?.invoke() ?: true
         if (has) {
             val ok = scene.startSpatialMesh()
@@ -1163,29 +1170,14 @@ fun HomeStage() {
         navigator.openWindowContainer("me_window")
     }
     DockControl.debugRecordSpace = {
-        // 工具球里的「记录空间」:不针对某个已有光团,而是扫完后
-        // **新建一个光团**绑定空间(用户需求「记录完在我的里能看到」)。
-        //
-        // 流程:
-        //   1) 关掉工具球,重置扫描状态
-        //   2) 目标光团 id 先置空 —— 表示"扫完新建"
-        //   3) 打开扫描引导窗口
-        //   4) finishScan 里发现 targetMemoryId 为空 → 自动新建光团 + 绑定
-        android.util.Log.i("liuguang", "dock 记录空间 -> open scan_window (new orb mode)")
+        // ⚠️ 2026-12-17:空间记录功能已关闭(见 SpatialRecordPolicy)。
+        //   工具球里的「记录空间」不再启动扫描/不再申请权限,
+        //   只打开占位说明窗口(scan_window 内容已改为「敬请期待」)。
+        android.util.Log.i("liuguang", "dock 记录空间 -> placeholder notice (recording disabled)")
         dockShown = false
         navigator.closeWindowContainer("dock_window")
-        if (SpatialMeshManager.running) SpatialMeshManager.stop()
         SpatialScanState.reset()
-        // 标记为"新建模式":targetMemoryId 为 null,finishScan 据此新建光团
         SpatialScanState.targetMemoryId.value = null
-        SpatialScanState.stage.value = SpatialScanState.Stage.GUIDING
-        // 启动扫描(带权限门)
-        startMeshScanWithPermission { ok ->
-            if (!ok) {
-                android.util.Log.w("liuguang", "MESH: record failed (scene/perm)")
-                SpatialScanState.stage.value = SpatialScanState.Stage.IDLE
-            }
-        }
         runCatching { navigator.closeWindowContainer("scan_window") }
         navigator.openWindowContainer("scan_window")
     }
@@ -1313,15 +1305,19 @@ fun HomeStage() {
     // on=true  → 首次打开时启动扫描;已启动则只恢复显示
     // on=false → 停止扫描并销毁网格(彻底关掉,省电省性能)
     SpatialMeshControl.toggle = { on ->
-        if (on) {
-            if (!SpatialMeshManager.running) {
-                val ok = scene.startSpatialMesh()
-                android.util.Log.i("liuguang", "MESH: start -> $ok")
-            }
-            SpatialMeshManager.setVisible(true)
+        if (!SpatialRecordPolicy.ENABLED) {
+            android.util.Log.i("liuguang", "MESH: toggle blocked (recording disabled)")
         } else {
-            SpatialMeshManager.stop()
-            android.util.Log.i("liuguang", "MESH: stopped by user")
+            if (on) {
+                if (!SpatialMeshManager.running) {
+                    val ok = scene.startSpatialMesh()
+                    android.util.Log.i("liuguang", "MESH: start -> $ok")
+                }
+                SpatialMeshManager.setVisible(true)
+            } else {
+                SpatialMeshManager.stop()
+                android.util.Log.i("liuguang", "MESH: stopped by user")
+            }
         }
     }
     // 保存当前扫描到的房间(用户要的"下次打开还回到这个房间")
@@ -1353,20 +1349,11 @@ fun HomeStage() {
     //   3) 打开引导窗口,提示环视房间
     //   4) 用户在引导窗口点「保存」→ finishScan 里落盘 + 绑定到光团
     SpatialMeshControl.recordForMemory = { memoryId ->
-        android.util.Log.i("liuguang", "MESH: record space for $memoryId")
-        // 先停掉可能还在跑的旧扫描,干净地重新开始
-        if (SpatialMeshManager.running) SpatialMeshManager.stop()
+        // ⚠️ 2026-12-17:空间记录功能已关闭(见 SpatialRecordPolicy)。
+        //   长按菜单里的「记录这个空间」不再启动扫描,只打开占位说明窗口。
+        android.util.Log.i("liuguang", "MESH: record space for $memoryId -> placeholder notice (disabled)")
         SpatialScanState.reset()
         SpatialScanState.targetMemoryId.value = memoryId
-        SpatialScanState.stage.value = SpatialScanState.Stage.GUIDING
-        // 启动扫描(带权限门)
-        startMeshScanWithPermission { ok ->
-            if (!ok) {
-                android.util.Log.w("liuguang", "MESH: record failed (scene/perm)")
-                SpatialScanState.stage.value = SpatialScanState.Stage.IDLE
-            }
-        }
-        // 打开引导窗口
         runCatching { navigator.closeWindowContainer("scan_window") }
         navigator.openWindowContainer("scan_window")
     }
@@ -1462,6 +1449,10 @@ fun HomeStage() {
     //
     //   所以这里保证:**无论成功失败,一定走到 DONE**,失败时 savedOk=false。
     SpatialMeshControl.finishScan = finishScan@{
+        if (!SpatialRecordPolicy.ENABLED) {
+            android.util.Log.i("liuguang", "MESH: finishScan blocked (recording disabled)")
+            return@finishScan
+        }
         SpatialScanState.stage.value = SpatialScanState.Stage.SAVING
         try {
             doFinishScan()
@@ -1476,6 +1467,10 @@ fun HomeStage() {
 
     // ---- 点光团里的「进入空间」----
     SpatialMeshControl.openMemoryRoom = openRoom@{
+        if (!SpatialRecordPolicy.ENABLED) {
+            android.util.Log.i("liuguang", "MESH: openMemoryRoom blocked (recording disabled)")
+            return@openRoom
+        }
         val memoryId = it
         val add = scene.entityAdder()
         if (add == null) {
@@ -1521,14 +1516,18 @@ fun HomeStage() {
 
     // 调试:启停空间网格
     DockControl.debugToggleMesh = {
-        if (SpatialMeshManager.running) {
-            SpatialMeshManager.stop()
-            android.util.Log.i("liuguang", "MESH: stopped")
+        if (!SpatialRecordPolicy.ENABLED) {
+            android.util.Log.i("liuguang", "MESH: debugToggleMesh blocked (recording disabled)")
         } else {
-            // 网格实体通过 content.addEntity 加入场景。
-            // 这里没有 content 引用,用 scene 里保存的 addEntity 回调。
-            val ok = scene.startSpatialMesh()
-            android.util.Log.i("liuguang", "MESH: start -> $ok")
+            if (SpatialMeshManager.running) {
+                SpatialMeshManager.stop()
+                android.util.Log.i("liuguang", "MESH: stopped")
+            } else {
+                // 网格实体通过 content.addEntity 加入场景。
+                // 这里没有 content 引用,用 scene 里保存的 addEntity 回调。
+                val ok = scene.startSpatialMesh()
+                android.util.Log.i("liuguang", "MESH: start -> $ok")
+            }
         }
     }
     DockControl.debugToggleMeshVisible = {
@@ -2800,7 +2799,15 @@ fun SpatialDockContent(modifier: Modifier = Modifier) {
             //
             // 用户需求:「记录空间要和我的、新建是同一个窗口(工具球)」。
             // 图标:一个带"扫描环"的立方体 —— 表示"把空间扫下来存住"。
-            DockItem(label = "记录空间", onClick = { DockControl.debugRecordSpace?.invoke() }) {
+            //
+            // ⚠️ 2026-12-17:空间记录功能已关闭(见 SpatialRecordPolicy)。
+            //   入口保留,但点了只出现说明(需要原始传感器流或官方重建服务 · 敬请期待),
+            //   不再申请权限、不再启动扫描。
+            DockItem(
+                label = "记录空间",
+                subLabel = SpatialRecordPolicy.COMING_SOON,
+                onClick = { DockControl.debugRecordSpace?.invoke() },
+            ) {
                 Box(modifier = Modifier.size(46.dp), contentAlignment = Alignment.Center) {
                     Box(
                         modifier = Modifier.size(44.dp).clip(RoundedCornerShape(22.dp))
@@ -2926,6 +2933,8 @@ private fun DockDivider() {
 @Composable
 private fun DockItem(
     label: String,
+    // 第二行小字(仅「记录空间」等停止使用的入口用来显示「敬请期待」)
+    subLabel: String? = null,
     // 中灰文字/图标:和乳白磨砂底拉开明度差(纯白会看不清,用户反馈过)
     accent: Color = authInk,
     glow: Color = Color(0x261E6E8C),
@@ -2969,6 +2978,13 @@ private fun DockItem(
             fontSize = 16.sp,
             color = accent,
         )
+        if (subLabel != null) {
+            Text(
+                text = subLabel,
+                fontSize = 11.sp,
+                color = accent.copy(alpha = 0.78f),
+            )
+        }
     }
 }
 
@@ -3085,23 +3101,27 @@ fun MemoryWindowContent(memory: Memory) {
             color = formInkFaint,
         )
 
-        // ---- 进入空间(空间重建)----
+        // ---- 空间记录(2026-12-17 功能已关闭,只保留占位说明)----
         //
-        // 用户需求:「像照片、视频一样点击光团一样打开」
-        //
-        // 只有绑定了 roomMesh 的光团才显示这个按钮。
-        // 点击加载 filesDir/roommesh/<id>.json 并重建房间。
+        // 原来这里是绑定了 roomMesh 时的「进入空间」按钮;功能关闭后
+        // 只展示「需要原始传感器流或官方重建服务 · 敬请期待」,不再加载房间。
         if (memory.roomMesh != null) {
             Spacer(modifier = Modifier.height(18.dp))
-            Button(
-                onClick = {
-                    SpatialMeshControl.openMemoryRoom?.invoke(memory.id)
-                    // 关掉内容窗口,让用户看到重建出来的房间
-                    navigator.closeWindowContainer()
-                },
+            Column(
                 modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text(text = "进入空间", fontSize = 20.sp, color = Color.White)
+                Text(
+                    text = "空间记录 · ${SpatialRecordPolicy.COMING_SOON}",
+                    fontSize = 18.sp,
+                    color = formInk,
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = SpatialRecordPolicy.REASON,
+                    fontSize = 14.sp,
+                    color = formInkDim,
+                )
             }
         }
     }
@@ -3398,27 +3418,28 @@ fun MenuWindowContent() {
         }
         Spacer(modifier = Modifier.height(10.dp))
 
-        // ---- 记录这个空间(空间重建)----
+        // ---- 记录空间(2026-12-17 功能已关闭,只保留占位说明)----
         //
-        // 用户需求:「在长按里面加一个光点,点击光点就出现提示,
-        //           根据提示完成当下环境的建模,并保存」
-        //
-        // 只有自己的光团能"补充空间" —— 别人的光团只能看。
-        // 如果这个光团已经绑定过空间,文案变成「重新记录」。
-        val hasRoom = targetMem?.let { it.roomMesh != null } == true
-        Button(
-            onClick = {
-                val mid = targetId
-                if (mid != null) {
-                    MenuState.recordSpaceRequested.value = true
-                }
-            },
-            modifier = Modifier.fillMaxWidth(),
+        // 用户要求:停止空间记录功能,入口上写「需要原始传感器流或官方重建服务」
+        // 与「敬请期待」,并关闭接口。这里不再有可点的按钮,不再触发扫描。
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(Color(0x121F2A33))
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Text(
-                text = if (hasRoom) "重新记录这个空间" else "记录这个空间",
-                fontSize = 22.sp,
-                color = Color.White,
+                text = "记录空间 · ${SpatialRecordPolicy.COMING_SOON}",
+                fontSize = 20.sp,
+                color = formInk,
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = SpatialRecordPolicy.REASON,
+                fontSize = 14.sp,
+                color = formInkDim,
             )
         }
         Spacer(modifier = Modifier.height(10.dp))
@@ -4503,6 +4524,10 @@ internal class LightClusterScene {
      * @return 是否成功启动
      */
     fun startSpatialMesh(): Boolean {
+        if (!SpatialRecordPolicy.ENABLED) {
+            android.util.Log.i("liuguang", "MESH: startSpatialMesh blocked (recording disabled)")
+            return false
+        }
         val add = addEntity ?: return false
         SpatialMeshManager.start(add)
         return true
